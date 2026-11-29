@@ -246,12 +246,15 @@
     {
       "verify_py_function": "verify_scope_conformance",
       "verify_py_failure_codes": [
+        "BREACH",
         "SCOPE_DIMENSIONS_MISMATCH",
         "SCOPE_EVENT_MISSING",
         "SCOPE_HASH_MISMATCH",
         "SCOPE_HEADLINE_MISMATCH",
         "SCOPE_HEADLINE_MISSING",
+        "SCOPE_REDERIVATION_MISMATCH",
         "SCOPE_RESULT_MISSING",
+        "SCOPE_UNDERIVABLE",
         "SCOPE_VERDICT_MISMATCH"
       ],
       "js_function": null,
