@@ -19,9 +19,22 @@ line up. Nothing here has been renumbered or retagged.
 So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 `1.0.x` is later than every `0.x` tag.
 
-## 1.0.2
+## 1.0.3
 
 Not yet tagged or published. See
+[docs/release-notes/1.0.3.md](docs/release-notes/1.0.3.md).
+
+- `verify.py` re-derives the scope verdict from the recorded
+  `intent_scope` and `executed_action`, as
+  draft-xg-payment-dispute-profile-02 s8.2 requires, instead of only
+  comparing recorded values (`SCOPE_REDERIVATION_MISMATCH`,
+  `SCOPE_UNDERIVABLE`). Reported by Darren Wright (Sencor).
+- Conformance: the pinned-digest vector regenerated; JS parity manifest
+  regenerated.
+
+## 1.0.2
+
+Tagged `v1.0.2` on 2026-11-22. See
 [docs/release-notes/1.0.2.md](docs/release-notes/1.0.2.md).
 
 - `verify.py --checkpoint HEX`: a keyless check for full packets.
@@ -45,6 +58,7 @@ Not yet tagged or published. See
 | `v0.2.1` | 2026-10-05 | no | no | no |
 | `v0.2.2` | 2026-10-12 | yes | no | 10.5281/zenodo.23309308 |
 | `v1.0.1` | 2026-10-12 | yes | `1.0.1` | 10.5281/zenodo.23309816 |
+| `v1.0.2` | 2026-11-22 | not recorded here | `1.0.2` (as reported by a third-party run against PyPI 1.0.2) | not recorded here |
 
 All archived versions: concept DOI 10.5281/zenodo.23309307.
 

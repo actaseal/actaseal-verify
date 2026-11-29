@@ -34,8 +34,10 @@ Checks, all of which must hold:
   A missing or inconsistent document fails, naming that document.
 - the manifest's scope_conformance_headline is present and consistent
   with the receipt's scope_conformance and the ScopeEvaluated ledger
-  event (verdict, breach dimensions, recorded scope/action hashes);
-  missing or mismatched fails naming SCOPE_*.
+  event (verdict, breach dimensions, recorded scope/action hashes), and
+  the verdict is re-derived from the recorded intent_scope vs
+  executed_action (draft-xg-payment-dispute-profile-02 s8.2); missing,
+  mismatched or underivable fails naming SCOPE_*.
 
 Trust root: receipt_public_key_hex in manifest.json. It must match the
 signed receipt's signer_pubkey_hash. Pin the gateway operator's
@@ -90,6 +92,7 @@ Exit codes: 0 verified, 1 verification failed or packet unreadable,
 2 unable to run (missing 'cryptography'). Both modes use the same three
 codes.
 """
+import decimal
 import hashlib
 import json
 import sys
@@ -1090,6 +1093,46 @@ def _scope_headline(scope_conformance):
     return "BREACH:%s" % dims
 
 
+def _rederive_scope_breaches(intent_scope, executed_action, event):
+    # draft-xg-payment-dispute-profile-02 s8.2/s9: the verdict MUST be
+    # re-derived from the recorded inputs, never taken from the record.
+    # Returns (breached_dimensions, underivable_reasons).
+    if not isinstance(intent_scope, dict) or not isinstance(executed_action, dict):
+        return [], ["intent_scope or executed_action is not an object"]
+    breaches, underivable = [], []
+    for key in sorted(intent_scope):
+        limit = intent_scope[key]
+        try:
+            if key == "action_types":
+                action_type = executed_action.get("action_type", event.get("action_type"))
+                if not isinstance(limit, list) or action_type is None:
+                    underivable.append(key)
+                elif action_type not in limit:
+                    breaches.append("action_type")
+            elif key == "max_amount":
+                if "amount" not in executed_action:
+                    underivable.append(key)
+                elif decimal.Decimal(str(executed_action["amount"])) > decimal.Decimal(str(limit)):
+                    breaches.append("amount")
+            elif key == "max_amount_minor":
+                amount = executed_action.get("amount_minor")
+                if isinstance(amount, bool) or isinstance(limit, bool) or amount is None:
+                    underivable.append(key)
+                elif int(amount) > int(limit):
+                    breaches.append("amount")
+            elif key == "currency":
+                if executed_action.get("currency") != limit:
+                    breaches.append("currency")
+            elif key == "tenant_id":
+                if event.get("tenant_id") != limit:
+                    breaches.append("tenant_id")
+            else:
+                underivable.append(key)
+        except (decimal.InvalidOperation, TypeError, ValueError):
+            underivable.append(key)
+    return breaches, underivable
+
+
 def verify_scope_conformance(manifest, receipt, events, failures):
     """The headline scope verdict must be present and consistent all the
     way down: manifest headline == receipt scope_conformance == the
@@ -1129,9 +1172,26 @@ def verify_scope_conformance(manifest, receipt, events, failures):
             "ledger_slice.ndjson records a ScopeEvaluated event"
         )
     if result is not None and scope_events:
-        payload = scope_events[-1].get("payload", {})
+        scope_event = scope_events[-1]
+        payload = scope_event.get("payload", {})
         if payload.get("verdict") != result.get("verdict"):
             failures.append("SCOPE_VERDICT_MISMATCH: receipt.json vs ledger_slice.ndjson")
+        derived, underivable = _rederive_scope_breaches(
+            payload.get("intent_scope"), payload.get("executed_action"), scope_event
+        )
+        if underivable:
+            failures.append(
+                "SCOPE_UNDERIVABLE: cannot re-derive the scope verdict from the recorded "
+                "intent_scope/executed_action (%s)" % ", ".join(underivable)
+            )
+        else:
+            recorded_in_scope = result.get("verdict") == "IN_SCOPE"
+            if recorded_in_scope != (not derived):
+                failures.append(
+                    "SCOPE_REDERIVATION_MISMATCH: recorded verdict %r, re-derived from "
+                    "intent_scope vs executed_action: %s"
+                    % (result.get("verdict"), "BREACH:" + ",".join(derived) if derived else "IN_SCOPE")
+                )
         event_dims = [str(dim) for dim in (payload.get("breach_dimensions") or [])]
         receipt_dims = [
             str(breach.get("dimension")) for breach in (result.get("breaches") or [])
