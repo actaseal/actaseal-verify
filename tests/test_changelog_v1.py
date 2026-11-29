@@ -30,5 +30,6 @@ def test_current_version_has_an_entry_marked_unreleased_until_it_is_tagged():
     assert f"## {version}" in TEXT
     tags = subprocess.run(["git", "tag", "-l"], cwd=ROOT, capture_output=True, text=True).stdout.split()
     section = TEXT.split(f"## {version}", 1)[1].split("\n## ", 1)[0]
-    if f"v{version}" not in tags:
+    # a checkout without tags (CI on push) cannot tell; only judge when tags are present
+    if tags and f"v{version}" not in tags:
         assert "not yet tagged" in section.lower()
