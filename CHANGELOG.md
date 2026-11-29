@@ -21,7 +21,7 @@ So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 
 ## 1.0.3
 
-Not yet tagged or published. See
+Tagged `v1.0.3` and published to PyPI on 2026-11-29. See
 [docs/release-notes/1.0.3.md](docs/release-notes/1.0.3.md).
 
 - `verify.py` re-derives the scope verdict from the recorded
@@ -59,6 +59,7 @@ Tagged `v1.0.2` on 2026-11-22. See
 | `v0.2.2` | 2026-10-12 | yes | no | 10.5281/zenodo.23309308 |
 | `v1.0.1` | 2026-10-12 | yes | `1.0.1` | 10.5281/zenodo.23309816 |
 | `v1.0.2` | 2026-11-22 | not recorded here | `1.0.2` (as reported by a third-party run against PyPI 1.0.2) | not recorded here |
+| `v1.0.3` | 2026-11-29 | yes | `1.0.3` | not recorded here |
 
 All archived versions: concept DOI 10.5281/zenodo.23309307.
 
