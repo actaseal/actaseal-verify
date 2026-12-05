@@ -1,0 +1,6 @@
+{
+  "action": "refund",
+  "amount": 12000,
+  "currency": "EUR",
+  "order": "ORDER-1001"
+}

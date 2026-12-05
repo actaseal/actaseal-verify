@@ -1,0 +1,19 @@
+{
+  "format": "actaseal.outcome-record.v1",
+  "payload": {
+    "amount": 12000,
+    "approval_digest": "sha256:44b9e5e5c051dfd9473629617aafef4675d2cdee3335a52e6aa3e27ea55b26af",
+    "asserted_at": "2026-12-05T10:00:00Z",
+    "currency": "EUR",
+    "outcome": "settled",
+    "rail_reference": "re_test_0001",
+    "receipt_digest": "sha256:ca5fe28e8653abf6c10ea79f300c2b46c133faa7aa4bc10b94b774e34a102630",
+    "settling_party": "processor.example",
+    "type": "outcome"
+  },
+  "signature": {
+    "algorithm": "ed25519",
+    "public_key_hex": "8ff07f07f7683f7b16734d506ae1239efc1b8cf4944735fdb37fbb3ff52e669e",
+    "signature_hex": "8f15d8445f7d454157519f6bf2e8c138854459589dae5f95b5ae3636ef68f3898324905b8b46cef86db00dbce63995667dd0465649a2a583c19fab6da8e5fe08"
+  }
+}
