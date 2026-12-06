@@ -19,13 +19,18 @@ line up. Nothing here has been renumbered or retagged.
 So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 `1.0.x` is later than every `0.x` tag.
 
-## Unreleased
+## 1.1.0
+
+Tagged `v1.1.0` on 2026-12-06. See
+[docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
 
 - New `verify_outcome.py`: checks outcome records (`actaseal.outcome-record.v1`),
   the statement signed by the party that settled, refused or reversed an action.
   Pinned key required, approval and receipt bound by file digest, amount checked
   against the approval limit and the receipt, `supersedes` chains with fork and
   gap detection. Vectors in `conformance/vectors/outcome_record_v1/`.
+  An earlier chain record in another currency fails
+  `OUTCOME_CURRENCY_MISMATCH`.
   `verify.py` is unchanged, so `verifier_sha256` is unchanged.
 
 ## 1.0.3
@@ -69,6 +74,7 @@ Tagged `v1.0.2` on 2026-11-22. See
 | `v1.0.1` | 2026-10-12 | yes | `1.0.1` | 10.5281/zenodo.23309816 |
 | `v1.0.2` | 2026-11-22 | not recorded here | `1.0.2` (as reported by a third-party run against PyPI 1.0.2) | not recorded here |
 | `v1.0.3` | 2026-11-29 | yes | `1.0.3` | not recorded here |
+| `v1.1.0` | 2026-12-06 | yes | not yet | not recorded here |
 
 All archived versions: concept DOI 10.5281/zenodo.23309307.
 
