@@ -1,0 +1,39 @@
+{
+  "cases": [
+    {
+      "failures": [],
+      "records": [
+        "outcome-settled.json"
+      ],
+      "verified": true
+    },
+    {
+      "failures": [
+        "OUTCOME_EXCEEDS_APPROVAL",
+        "OUTCOME_AMOUNT_DIFFERS"
+      ],
+      "records": [
+        "outcome-over-limit.json"
+      ],
+      "verified": false
+    },
+    {
+      "chain_length": 2,
+      "failures": [],
+      "outcome": "reversed",
+      "records": [
+        "outcome-settled.json",
+        "outcome-reversed.json"
+      ],
+      "verified": true
+    },
+    {
+      "failures": [
+        "OUTCOME_NOT_PROVEN"
+      ],
+      "records": [],
+      "verified": false
+    }
+  ],
+  "public_key_hex": "8ff07f07f7683f7b16734d506ae1239efc1b8cf4944735fdb37fbb3ff52e669e"
+}

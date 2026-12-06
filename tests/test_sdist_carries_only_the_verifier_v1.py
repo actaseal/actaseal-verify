@@ -27,7 +27,7 @@ def test_the_source_distribution_holds_only_the_verifier(tmp_path):
         verify_py = tar.extractfile(next(m for m in tar.getmembers() if m.name.endswith("/verify.py"))).read()
     allowed_prefixes = ("actaseal_verify.egg-info",)
     allowed = {"LICENSE", "MANIFEST.in", "PKG-INFO", "README.md", "pyproject.toml", "setup.cfg",
-               "verify.py", "verify_receipt.py", "verify_seal.py"}
+               "verify.py", "verify_receipt.py", "verify_seal.py", "verify_outcome.py"}
     stray = [n for n in names if n not in allowed and not n.startswith(allowed_prefixes)]
     assert stray == [], stray
     assert not any("test" in n.lower() for n in names)

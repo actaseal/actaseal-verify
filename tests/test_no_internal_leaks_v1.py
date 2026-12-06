@@ -140,7 +140,7 @@ SOURCE_PATTERNS = [
 
 
 def test_the_scripts_are_what_this_covers():
-    assert {"verify.py", "verify_receipt.py", "verify_seal.py"} <= set(SCRIPTS)
+    assert {"verify.py", "verify_receipt.py", "verify_seal.py", "verify_outcome.py"} <= set(SCRIPTS)
 
 
 @pytest.mark.parametrize("rel", SCRIPTS)
@@ -157,7 +157,7 @@ def test_script_source_names_nothing_internal(rel):
     assert not found, "\n".join(found)
 
 
-@pytest.mark.parametrize("script", ["verify.py", "verify_receipt.py", "verify_seal.py"])
+@pytest.mark.parametrize("script", ["verify.py", "verify_receipt.py", "verify_seal.py", "verify_outcome.py"])
 def test_help_text_names_nothing_internal(script):
     import sys
 

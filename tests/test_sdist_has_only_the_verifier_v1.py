@@ -32,4 +32,4 @@ def test_the_sdist_holds_no_tests_pages_or_notes():
 
 def test_the_sdist_still_holds_the_verifier_and_the_licence():
     names = set(_members())
-    assert {"verify.py", "verify_seal.py", "verify_receipt.py", "LICENSE", "README.md", "pyproject.toml"} <= names
+    assert {"verify.py", "verify_seal.py", "verify_receipt.py", "verify_outcome.py", "LICENSE", "README.md", "pyproject.toml"} <= names

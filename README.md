@@ -110,6 +110,44 @@ each failed check; `2` means it could not run.
 `conformance/vectors/file_seal_v1/` holds seals ActaSeal wrote and the results it
 reported; the tests check this script gives the same.
 
+## Verify an outcome record
+
+An approval says what an agent may do; a receipt says what it did. An outcome
+record (format `actaseal.outcome-record.v1`) is signed by the party that settled,
+refused or reversed the action -- a processor, a bank, a marketplace -- and names
+the approval and the receipt by the SHA-256 of their exact file bytes.
+
+```bash
+python verify_outcome.py --approval approval.json --receipt receipt.json \
+    --public-key <settling party's Ed25519 key, 64 hex> outcome.json [reversal.json ...]
+```
+
+It checks the signature against the key you pass (a key inside the record is never
+accepted on its own), that the record names this approval and this receipt, the
+amount and currency against the approval's `max_amount` and the receipt's `amount`
+(integers in minor units), and that several records form one chain (`supersedes`),
+judging the latest. Failures are named, e.g. `OUTCOME_EXCEEDS_APPROVAL`,
+`OUTCOME_AMOUNT_DIFFERS`, `OUTCOME_RECEIPT_MISMATCH`, `OUTCOME_CHAIN_FORK`. With no
+record the result is `OUTCOME_NOT_PROVEN`.
+
+Limits, stated:
+
+- It proves what the settling party signed, not that money moved on the rail.
+- `asserted_at` is the signer's own claim, not an independent time.
+- Amounts are read from top-level JSON `max_amount` / `amount` and `currency`. If
+  they are absent (a limit nested deeper counts as absent), the VERIFIED line says
+  `NOT CHECKED`; if present but unreadable (a float, a string), or any JSON repeats a
+  member name, the check fails (`OUTCOME_LIMIT_UNREADABLE`, `OUTCOME_INPUT_AMBIGUOUS`).
+- Every record in a chain is held to the approval limit. `refused` and `reversed`
+  are final, and `asserted_at` may not go backwards (`OUTCOME_CHAIN_ORDER`).
+- A later reversal you were not handed cannot show up.
+- The IETF text describes the same record as a COSE_Sign1 Signed Statement; this
+  script checks the JSON form, which needs nothing beyond `cryptography`.
+
+`conformance/vectors/outcome_record_v1/` holds test vectors made with a public test
+key (`scripts/make_outcome_vectors.py`), including a refund approved at 120.00 EUR
+that settled at 150.00 EUR.
+
 ## Verify a single receipt
 
 `verify.py` checks a full dispute packet (a directory). If you only have a single
@@ -312,6 +350,7 @@ See [`SPEC.md`](SPEC.md) for the full packet format.
 ```
 verify.py                    the verifier -- the only file that matters at verify time
 verify_seal.py               verifier for sealed files (logs, evidence packs)
+verify_outcome.py            verifier for outcome records (what the settling party says happened)
 generate_demo_packet.py      builds the two demo packets below, from scratch, standalone
 demo/demo-packet-unanchored/ a valid packet with no settlement anchor
 demo/demo-packet-anchored/   a valid packet with a payment-rail settlement anchor

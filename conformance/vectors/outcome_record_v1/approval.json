@@ -1,0 +1,6 @@
+{
+  "action": "refund",
+  "currency": "EUR",
+  "max_amount": 12000,
+  "order": "ORDER-1001"
+}
