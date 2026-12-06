@@ -31,7 +31,7 @@ time. Approval and receipt amounts are read from the top-level JSON members
 max_amount / amount and currency (integers in minor units). If those members
 are absent, the VERIFIED line says NOT CHECKED; if they are present but
 unreadable, or any JSON repeats a member name, the check fails. Every record
-in a chain is held to the approval limit; refused and reversed are final, and
+in a chain is held to the approval limit and currency; refused and reversed are final, and
 asserted_at may not go backwards along a chain. The IETF
 text describes the same record as a COSE_Sign1 Signed Statement; this file
 checks the JSON form, which needs nothing beyond `cryptography`.
@@ -313,8 +313,11 @@ def verify_outcomes(records: List[Any], approval_bytes: bytes, receipt_bytes: by
     limit = _amounts(approval, approval_bytes, "max_amount")
     for digest in chain[:-1]:
         earlier = by_digest[digest]
-        if isinstance(limit, tuple) and "amount" in earlier and earlier["currency"] == limit[1] \
-                and earlier["amount"] > limit[0]:
+        if isinstance(limit, tuple) and "amount" in earlier and earlier["currency"] != limit[1]:
+            result.failures.append(
+                "OUTCOME_CURRENCY_MISMATCH: an earlier record in the chain is in %s, the approval in %s"
+                % (earlier["currency"], limit[1]))
+        elif isinstance(limit, tuple) and "amount" in earlier and earlier["amount"] > limit[0]:
             result.failures.append(
                 "OUTCOME_EXCEEDS_APPROVAL: an earlier record in the chain states %d, over the approved %d %s"
                 % (earlier["amount"], limit[0], limit[1]))

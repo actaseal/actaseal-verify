@@ -352,3 +352,12 @@ def test_asserted_at_must_be_utc(value):
 def test_trailing_newline_in_digest_is_refused():
     record = _signed(approval_digest=vo.file_digest(APPROVAL) + "\n")
     assert _codes(vo.verify_outcomes([record], APPROVAL, RECEIPT, PUB)) == ["OUTCOME_FORMAT_INVALID"]
+
+
+def test_earlier_record_in_another_currency_fails_the_chain():
+    earlier = _signed(currency="USD", amount=999999)
+    later = _signed(outcome="reversed", asserted_at="2026-12-20T09:00:00Z",
+                    supersedes=vo.record_digest(earlier["payload"]))
+    result = vo.verify_outcomes([earlier, later], APPROVAL, RECEIPT, PUB)
+    assert not result.ok
+    assert "OUTCOME_CURRENCY_MISMATCH" in _codes(result)
