@@ -146,7 +146,11 @@ Limits, stated:
 
 `conformance/vectors/outcome_record_v1/` holds test vectors made with a public test
 key (`scripts/make_outcome_vectors.py`), including a refund approved at 120.00 EUR
-that settled at 150.00 EUR.
+that settled at 150.00 EUR, and two refusals kept apart: a settling party that
+refused (a signed record with outcome `refused`, VERIFIED) and an operator that
+declined before submission (no receipt and no outcome record, so the result is OUTCOME_RECEIPT_MISSING and
+OUTCOME_NOT_PROVEN, never `refused`). Showing that a decline happened before
+submission needs the operator's own refusal record, which this script does not check.
 
 ## Verify a single receipt
 

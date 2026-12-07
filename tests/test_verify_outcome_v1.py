@@ -46,14 +46,28 @@ def test_vectors_regenerate_byte_identical():
         assert (VEC / name).read_bytes() == data, name
 
 
-@pytest.mark.parametrize("case", EXPECTED["cases"], ids=lambda c: "+".join(c["records"]) or "none")
+@pytest.mark.parametrize("case", EXPECTED["cases"], ids=lambda c: c["name"])
 def test_vector_cases(case):
-    result = vo.verify_outcomes([_load(n) for n in case["records"]], APPROVAL, RECEIPT, PUB)
+    receipt = (VEC / case["receipt"]).read_bytes() if case["receipt"] else b""
+    result = vo.verify_outcomes([_load(n) for n in case["records"]], APPROVAL, receipt, PUB)
     assert result.ok is case["verified"]
     assert _codes(result) == case["failures"]
     if "chain_length" in case:
         assert result.chain_length == case["chain_length"]
         assert result.head["outcome"] == case["outcome"]
+    if not case["records"]:
+        assert result.head is None
+
+
+def test_settlement_refusal_and_decline_before_submission_are_different_results():
+    by_name = {c["name"]: c for c in EXPECTED["cases"]}
+    refused = by_name["refused-at-settlement"]
+    declined = by_name["declined-before-submission"]
+    refused_result = vo.verify_outcomes([_load(n) for n in refused["records"]], APPROVAL, RECEIPT, PUB)
+    declined_result = vo.verify_outcomes([], APPROVAL, b"", PUB)
+    assert refused_result.ok and refused_result.head["outcome"] == "refused"
+    assert not declined_result.ok and declined_result.head is None
+    assert all("refused" not in f for f in declined_result.failures)
 
 
 @pytest.mark.parametrize("member,value", [
@@ -361,3 +375,24 @@ def test_earlier_record_in_another_currency_fails_the_chain():
     result = vo.verify_outcomes([earlier, later], APPROVAL, RECEIPT, PUB)
     assert not result.ok
     assert "OUTCOME_CURRENCY_MISMATCH" in _codes(result)
+
+
+def test_refused_record_over_an_empty_receipt_is_not_read_as_refused():
+    payload = dict(_load("outcome-refused.json")["payload"], receipt_digest=vo.file_digest(b""))
+    result = vo.verify_outcomes([_resign({"payload": payload})], APPROVAL, b"", PUB)
+    assert not result.ok and result.head is None
+    assert _codes(result) == ["OUTCOME_RECEIPT_MISSING"]
+
+
+def test_refused_with_zero_in_another_currency_fails():
+    payload = dict(_load("outcome-refused.json")["payload"], amount=0, currency="USD")
+    result = vo.verify_outcomes([_resign({"payload": payload})], APPROVAL, RECEIPT, PUB)
+    assert _codes(result) == ["OUTCOME_CURRENCY_MISMATCH"]
+
+
+def test_refusal_cannot_supersede_a_settlement():
+    settled = _load("outcome-settled.json")
+    payload = dict(_load("outcome-refused.json")["payload"], asserted_at="2026-12-06T10:00:00Z",
+                   supersedes=vo.record_digest(settled["payload"]))
+    result = vo.verify_outcomes([settled, _resign({"payload": payload})], APPROVAL, RECEIPT, PUB)
+    assert _codes(result) == ["OUTCOME_CHAIN_ORDER"]
