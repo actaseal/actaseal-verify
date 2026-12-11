@@ -1,0 +1,17 @@
+{
+  "format": "actaseal.outcome-record.v1",
+  "payload": {
+    "approval_digest": "sha256:44b9e5e5c051dfd9473629617aafef4675d2cdee3335a52e6aa3e27ea55b26af",
+    "asserted_at": "2026-12-05T10:00:00Z",
+    "outcome": "refused",
+    "rail_reference": "re_test_0001",
+    "receipt_digest": "sha256:ca5fe28e8653abf6c10ea79f300c2b46c133faa7aa4bc10b94b774e34a102630",
+    "settling_party": "processor.example",
+    "type": "outcome"
+  },
+  "signature": {
+    "algorithm": "ed25519",
+    "public_key_hex": "8ff07f07f7683f7b16734d506ae1239efc1b8cf4944735fdb37fbb3ff52e669e",
+    "signature_hex": "a6e98e7ac48c11115f533d64ff8cff0eee6855da7d8536654bf32e49cfd2f91dd2f63d3a4e20ad16bc9f9c516ece611eb9e95023543b831e7635b32c2b78280c"
+  }
+}

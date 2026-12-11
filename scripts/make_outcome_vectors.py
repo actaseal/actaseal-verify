@@ -47,18 +47,33 @@ def build() -> dict:
     reversed_ = _sign(key, dict(base, outcome="reversed", amount=12000, currency="EUR",
                                 asserted_at="2026-12-20T09:00:00Z",
                                 supersedes=vo.record_digest(settled["payload"])))
+    refused = _sign(key, dict(base, outcome="refused"))
     files = {"approval.json": approval, "receipt.json": receipt,
              "outcome-settled.json": _dump(settled), "outcome-over-limit.json": _dump(over),
-             "outcome-reversed.json": _dump(reversed_)}
+             "outcome-reversed.json": _dump(reversed_), "outcome-refused.json": _dump(refused)}
     files["expected.json"] = _dump({
         "public_key_hex": settled["signature"]["public_key_hex"],
         "cases": [
-            {"records": ["outcome-settled.json"], "verified": True, "failures": []},
-            {"records": ["outcome-over-limit.json"], "verified": False,
+            {"name": "settled", "records": ["outcome-settled.json"], "receipt": "receipt.json",
+             "verified": True, "failures": [], "chain_length": 1, "outcome": "settled"},
+            {"name": "settled-over-limit", "records": ["outcome-over-limit.json"],
+             "receipt": "receipt.json", "verified": False,
              "failures": ["OUTCOME_EXCEEDS_APPROVAL", "OUTCOME_AMOUNT_DIFFERS"]},
-            {"records": ["outcome-settled.json", "outcome-reversed.json"], "verified": True,
+            {"name": "reversed-after-settlement",
+             "records": ["outcome-settled.json", "outcome-reversed.json"],
+             "receipt": "receipt.json", "verified": True,
              "failures": [], "chain_length": 2, "outcome": "reversed"},
-            {"records": [], "verified": False, "failures": ["OUTCOME_NOT_PROVEN"]},
+            {"name": "refused-at-settlement", "records": ["outcome-refused.json"],
+             "receipt": "receipt.json", "verified": True, "failures": [],
+             "chain_length": 1, "outcome": "refused"},
+            {"name": "no-outcome-record", "records": [], "receipt": "receipt.json",
+             "verified": False, "failures": ["OUTCOME_NOT_PROVEN"]},
+            # The operator declined before submission, so no receipt and no outcome record
+            # exist ("receipt": null means an empty receipt). verify_outcome.py must not
+            # report that as "refused"; showing the decline needs the operator's own
+            # refusal record, which this script does not check.
+            {"name": "declined-before-submission", "records": [], "receipt": None,
+             "verified": False, "failures": ["OUTCOME_RECEIPT_MISSING", "OUTCOME_NOT_PROVEN"]},
         ],
     })
     return files

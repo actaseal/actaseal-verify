@@ -20,7 +20,9 @@ Usage:
                            --public-key HEX [OUTCOME.json ...] [--json]
 
 With no outcome record the result is OUTCOME_NOT_PROVEN: a missing outcome is
-never read as settled.
+never read as settled. An empty receipt fails OUTCOME_RECEIPT_MISSING: an action
+declined before submission has no receipt and is never read as refused. A
+refused record can only be the first in a chain.
 
 Exit codes: 0 verified, 1 a check failed, 2 could not run (unreadable input,
 missing dependency).
@@ -218,9 +220,14 @@ def verify_outcomes(records: List[Any], approval_bytes: bytes, receipt_bytes: by
             "OUTCOME_KEY_NOT_PINNED: pass the settling party's published Ed25519 key as --public-key "
             "(64 hex); a key carried inside the record is self-asserted")
         return result
+    if not receipt_bytes:
+        result.failures.append(
+            "OUTCOME_RECEIPT_MISSING: the execution receipt is empty, so no record can be tied to an "
+            "executed action; an action declined before submission has no receipt and no outcome")
     if not records:
         result.failures.append(
             "OUTCOME_NOT_PROVEN: no outcome record was given, so nothing shows what happened to this action")
+    if result.failures:
         return result
 
     approval_digest, receipt_digest = file_digest(approval_bytes), file_digest(receipt_bytes)
@@ -287,6 +294,10 @@ def verify_outcomes(records: List[Any], approval_bytes: bytes, receipt_bytes: by
     chain.reverse()
     for earlier, later in zip(chain, chain[1:]):
         before, after = by_digest[earlier], by_digest[later]
+        if after["outcome"] == "refused":
+            result.failures.append(
+                "OUTCOME_CHAIN_ORDER: a refused record supersedes a %s one; a refusal can only be "
+                "the first record (money that moved is undone by a reversal)" % before["outcome"])
         if before["outcome"] in FINAL_OUTCOMES:
             result.failures.append(
                 "OUTCOME_CHAIN_ORDER: a %s record is superseded by a %s one; refused and reversed are final"
@@ -335,6 +346,10 @@ def _check_amounts(result: OutcomeVerification, head: Dict[str, Any], limit: Any
     if head["outcome"] == "refused":
         if head.get("amount", 0) != 0:
             result.failures.append("OUTCOME_AMOUNT_INVALID: a refused outcome states a non-zero amount")
+        elif "currency" in head and isinstance(limit, tuple) and head["currency"] != limit[1]:
+            result.failures.append(
+                "OUTCOME_CURRENCY_MISMATCH: refused outcome is in %s, the approval in %s"
+                % (head["currency"], limit[1]))
         return
     if head["outcome"] == "reversed":
         result.notes.append("The latest record says the action was reversed.")

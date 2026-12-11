@@ -1,7 +1,11 @@
 {
   "cases": [
     {
+      "chain_length": 1,
       "failures": [],
+      "name": "settled",
+      "outcome": "settled",
+      "receipt": "receipt.json",
       "records": [
         "outcome-settled.json"
       ],
@@ -12,6 +16,8 @@
         "OUTCOME_EXCEEDS_APPROVAL",
         "OUTCOME_AMOUNT_DIFFERS"
       ],
+      "name": "settled-over-limit",
+      "receipt": "receipt.json",
       "records": [
         "outcome-over-limit.json"
       ],
@@ -20,7 +26,9 @@
     {
       "chain_length": 2,
       "failures": [],
+      "name": "reversed-after-settlement",
       "outcome": "reversed",
+      "receipt": "receipt.json",
       "records": [
         "outcome-settled.json",
         "outcome-reversed.json"
@@ -28,9 +36,32 @@
       "verified": true
     },
     {
+      "chain_length": 1,
+      "failures": [],
+      "name": "refused-at-settlement",
+      "outcome": "refused",
+      "receipt": "receipt.json",
+      "records": [
+        "outcome-refused.json"
+      ],
+      "verified": true
+    },
+    {
       "failures": [
         "OUTCOME_NOT_PROVEN"
       ],
+      "name": "no-outcome-record",
+      "receipt": "receipt.json",
+      "records": [],
+      "verified": false
+    },
+    {
+      "failures": [
+        "OUTCOME_RECEIPT_MISSING",
+        "OUTCOME_NOT_PROVEN"
+      ],
+      "name": "declined-before-submission",
+      "receipt": null,
       "records": [],
       "verified": false
     }
