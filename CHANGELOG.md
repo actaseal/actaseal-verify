@@ -21,7 +21,7 @@ So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 
 ## 1.1.0
 
-Tagged `v1.1.0` on 2026-12-06. See
+Tagged `v1.1.0` on 2026-12-11. See
 [docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
 
 - New `verify_outcome.py`: checks outcome records (`actaseal.outcome-record.v1`),
@@ -31,6 +31,11 @@ Tagged `v1.1.0` on 2026-12-06. See
   gap detection. Vectors in `conformance/vectors/outcome_record_v1/`.
   An earlier chain record in another currency fails
   `OUTCOME_CURRENCY_MISMATCH`.
+- A refusal is kept apart from a missing outcome: an empty execution receipt
+  fails `OUTCOME_RECEIPT_MISSING`, a refused record may only be the first in a
+  chain (`OUTCOME_CHAIN_ORDER`), and a refused record's currency must match the
+  approval (`OUTCOME_CURRENCY_MISMATCH`). Vectors add a refused-at-settlement
+  case and a declined-before-submission case.
   `verify.py` is unchanged, so `verifier_sha256` is unchanged.
 
 ## 1.0.3
@@ -74,7 +79,7 @@ Tagged `v1.0.2` on 2026-11-22. See
 | `v1.0.1` | 2026-10-12 | yes | `1.0.1` | 10.5281/zenodo.23309816 |
 | `v1.0.2` | 2026-11-22 | not recorded here | `1.0.2` (as reported by a third-party run against PyPI 1.0.2) | not recorded here |
 | `v1.0.3` | 2026-11-29 | yes | `1.0.3` | not recorded here |
-| `v1.1.0` | 2026-12-06 | yes | not yet | not recorded here |
+| `v1.1.0` | 2026-12-11 | yes | not yet | not recorded here |
 
 All archived versions: concept DOI 10.5281/zenodo.23309307.
 
