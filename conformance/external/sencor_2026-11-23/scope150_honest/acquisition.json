@@ -1,0 +1,20 @@
+{
+  "acquired_at": "2026-11-05T09:00:00+00:00",
+  "acquired_by": "sencor-common-layer (constructed)",
+  "acquisition_method": "programmatic_export",
+  "chain_of_custody": "builder -> files",
+  "clock_source": "declared untrusted: constructed fixed times",
+  "external_anchor": {
+    "log_id": "none (not registered)"
+  },
+  "gaps": [
+    "not registered with any TS"
+  ],
+  "ledger_root_hash": "b155894b692a4a8ce6cc50d98056a5aa25756979d3722740c3de79567d4967c8",
+  "schema_version": "dispute_acquisition.v1",
+  "source_ledger_path": "constructed",
+  "tool": {
+    "name": "sencor-common-layer xg_packet.py",
+    "version": "0.1"
+  }
+}

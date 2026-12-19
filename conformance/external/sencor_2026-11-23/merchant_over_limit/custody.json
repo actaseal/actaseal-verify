@@ -1,0 +1,41 @@
+{
+  "action_id": "urn:example:action:payment-8812",
+  "custody_events": [
+    {
+      "action": "exported",
+      "actor": "sencor-common-layer",
+      "at": "2026-11-04T10:00:00+00:00",
+      "ledger_event_hash": "b8e44fc81acb928d46049cde7ba5d8d3a25a7dd9c1b6e87d118cbc9f52a35f4f",
+      "sequence": 1
+    },
+    {
+      "action": "exported",
+      "actor": "sencor-common-layer",
+      "at": "2026-11-04T10:00:01+00:00",
+      "ledger_event_hash": "3d8b9f0b507abfd890ba4667fbc83444e1a5a3f752f7fdb716944ba5d2e4dd33",
+      "sequence": 2
+    },
+    {
+      "action": "exported",
+      "actor": "sencor-common-layer",
+      "at": "2026-11-04T10:00:02+00:00",
+      "ledger_event_hash": "f69815c6cc8b02b84b942539409228371b8001430a56dcc786e19500da7a8683",
+      "sequence": 3
+    },
+    {
+      "action": "exported",
+      "actor": "sencor-common-layer",
+      "at": "2026-11-04T10:01:10+00:00",
+      "ledger_event_hash": "b23982961932cf91ab256af5d1ff05df4bc11ae26e1a1bc68b4b1204243cc7c7",
+      "sequence": 4
+    },
+    {
+      "action": "exported",
+      "actor": "sencor-common-layer",
+      "at": "2026-11-04T10:01:20+00:00",
+      "ledger_event_hash": "b7fa248f8e3350a2ca02d0ebdfa00ab7dcca6a9af4ba55d5f6747f3b0a240c5a",
+      "sequence": 5
+    }
+  ],
+  "schema_version": "dispute_custody.v1"
+}

@@ -1,0 +1,37 @@
+{
+  "action_id": "urn:example:action:payment-8812",
+  "chain_start_previous_event_hash": null,
+  "event_count": 5,
+  "receipt_public_key_hex": "8b7e6e451cf44b757ede21fc85c1f2a388c79e16c27060e2c7e68833bc680032",
+  "schema_version": "dispute_packet.v1",
+  "scope_conformance_headline": "in_scope",
+  "settlement_anchor": {
+    "anchor": {
+      "amount_minor": "12000",
+      "captured_at": "2026-11-04T10:01:30Z",
+      "currency": "EUR",
+      "finality_status": "captured",
+      "mandate_hash": "1b38cfc3bd3cbea4bff45175630b6dd462dbe7f8c195e41670f47e610ee83694",
+      "network": "example-card-network",
+      "payer": "urn:example:cardholder:77",
+      "rail": "card",
+      "txn_ref": "txn-2026-1104-8812",
+      "unanchored_fields": []
+    },
+    "anchor_hash": "293546678bc2598d32693e4778014ad181463208bb6cecfd110e543c1b48d0dd",
+    "anchor_signature": {
+      "algorithm": "ed25519",
+      "public_key_hex": "c3e01532961be1be965bf95c1d3ac1e9b43a473bc2a1209926adddf22cef629c",
+      "signature_hex": "8e9c43c2252faba96e14779d801e0100c733a72562bf775b94ac78bdbd5241ea04b0cb45feba4e3af42a9569f96f325f715111c0e4b4569c09212a68e17d1b08"
+    },
+    "status": "anchored"
+  },
+  "x_sencor_pins": [
+    {
+      "checker": "actaseal-verify acb1f3d (git) / 1.0.2 (PyPI wheel sha256 00696d70...)",
+      "draft": "draft-xg-payment-dispute-profile",
+      "rev": "02",
+      "text_sha256": "e1c9345cd11ffb96f088ba5d2535094525700825ef85589726edee9721ea5303"
+    }
+  ]
+}

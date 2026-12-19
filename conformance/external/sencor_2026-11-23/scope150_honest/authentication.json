@@ -1,0 +1,11 @@
+{
+  "basis": "FRE 901(b)(9) / 902(13)-(14)",
+  "canonicalization": "sorted-keys, compact separators, no NaN",
+  "external_anchor_log_id": "none (not registered)",
+  "hash_algorithm": "sha256",
+  "mandate_hash": "1b38cfc3bd3cbea4bff45175630b6dd462dbe7f8c195e41670f47e610ee83694",
+  "schema_version": "dispute_authentication.v1",
+  "signer_key_id": "sencor-common-layer-xg-test",
+  "signer_pubkey_hash": "58d268e68247db23132313cf20d568ef35d5e2b2d7e89646918feaa6b0ce26a4",
+  "statement": "Constructed for Sencor's common-layer worked case; see verify.py."
+}

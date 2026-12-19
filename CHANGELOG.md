@@ -19,9 +19,19 @@ line up. Nothing here has been renumbered or retagged.
 So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 `1.0.x` is later than every `0.x` tag.
 
+## Unreleased
+
+- Added `conformance/external/sencor_2026-11-23/`: four packets built to
+  -02 by Darren Wright (Sencor), kept byte-for-byte as received, with
+  pinned file hashes and expected results (`tests/test_sencor_external_vectors_v1.py`).
+  The 150 EUR scope pair verifies (honest) and fails with
+  `SCOPE_REDERIVATION_MISMATCH` (over limit); the merchant pair fails
+  closed with `SCOPE_UNDERIVABLE (merchant)` for both packets until a draft
+  names the scope members. No verifier code changed.
+
 ## 1.1.0
 
-Tagged `v1.1.0` on 2026-12-11. See
+Not yet tagged: the `v1.1.0` tag, GitHub release and PyPI upload are still to do. See
 [docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
 
 - New `verify_outcome.py`: checks outcome records (`actaseal.outcome-record.v1`),
@@ -79,7 +89,7 @@ Tagged `v1.0.2` on 2026-11-22. See
 | `v1.0.1` | 2026-10-12 | yes | `1.0.1` | 10.5281/zenodo.23309816 |
 | `v1.0.2` | 2026-11-22 | not recorded here | `1.0.2` (as reported by a third-party run against PyPI 1.0.2) | not recorded here |
 | `v1.0.3` | 2026-11-29 | yes | `1.0.3` | not recorded here |
-| `v1.1.0` | 2026-12-11 | yes | not yet | not recorded here |
+| `v1.1.0` | not yet tagged | no | not yet | not recorded here |
 
 All archived versions: concept DOI 10.5281/zenodo.23309307.
 
