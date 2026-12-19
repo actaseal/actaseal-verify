@@ -28,7 +28,7 @@ def test_files_match_pinned_hashes():
 def test_no_unpinned_files():
     pinned = {l.split("  ", 1)[1][2:] for l in (VEC / "files.sha256").read_text().splitlines()}
     present = {
-        str(p.relative_to(VEC))
+        p.relative_to(VEC).as_posix()
         for p in VEC.rglob("*")
         if p.is_file() and p.parent != VEC
     }
