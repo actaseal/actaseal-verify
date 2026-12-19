@@ -1,0 +1,20 @@
+{
+  "action_hash": "1224e74b72b74ca68720ad8b06dc175bcb2adedff5fcb1f78a611591af9dfcbf",
+  "algorithm": "ed25519",
+  "approval_event_hash": "985f9ec0ed059958bd65590602a81f4115aaaab05b8d91f8bb7eee80d29be8f1",
+  "decision": "ALLOW",
+  "evidence_set_hash": "8f3f9c27d9b4cfc3cf603c15667240f02309ef53bc498bede4c4fb71c87a0267",
+  "key_id": "sencor-common-layer-xg-test",
+  "ledger_entry_hash": "5392e882d60656f1a9a478c7f878866919da4a34159212845080caf763e91ac9",
+  "mandate_hash": "1b38cfc3bd3cbea4bff45175630b6dd462dbe7f8c195e41670f47e610ee83694",
+  "reason_code": "IN_SCOPE",
+  "scope_conformance": {
+    "action_hash": "1224e74b72b74ca68720ad8b06dc175bcb2adedff5fcb1f78a611591af9dfcbf",
+    "breaches": [],
+    "scope_hash": "f93fae78fecd1d9f3a37986a9fdad269bb8d7b94ef5bc537b291da80df8e7d12",
+    "verdict": "IN_SCOPE"
+  },
+  "signature": "982a643962f26997dee775d24200771ef220b74cc7d6484209cd371747495f06c1373117ee5d712b70f6c2d4c47f8d5995c426ea7eba59ffa746312563010401",
+  "signer_pubkey_hash": "58d268e68247db23132313cf20d568ef35d5e2b2d7e89646918feaa6b0ce26a4",
+  "timestamp": "2026-11-04T10:01:21+00:00"
+}

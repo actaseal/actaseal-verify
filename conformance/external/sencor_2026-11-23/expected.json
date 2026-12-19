@@ -1,0 +1,10 @@
+{
+  "receipt_public_key": "8b7e6e451cf44b757ede21fc85c1f2a388c79e16c27060e2c7e68833bc680032",
+  "settlement_public_key": "c3e01532961be1be965bf95c1d3ac1e9b43a473bc2a1209926adddf22cef629c",
+  "packets": {
+    "scope150_honest": {"exit_code": 0, "first_line_prefix": "VERIFIED", "must_include": ["decision: ALLOW (IN_SCOPE)"]},
+    "scope100_over_limit": {"exit_code": 1, "first_line_prefix": "VERIFICATION FAILED", "must_include": ["SCOPE_REDERIVATION_MISMATCH", "BREACH:amount"]},
+    "merchant_honest": {"exit_code": 1, "first_line_prefix": "VERIFICATION FAILED", "must_include": ["SCOPE_UNDERIVABLE", "(merchant)"]},
+    "merchant_over_limit": {"exit_code": 1, "first_line_prefix": "VERIFICATION FAILED", "must_include": ["SCOPE_UNDERIVABLE", "(merchant)"]}
+  }
+}
