@@ -349,6 +349,12 @@ See [`SPEC.md`](SPEC.md) for the full packet format.
   band (e.g. one the operator has published elsewhere).
 - Anything about a deployment you haven't been handed a packet from.
 
+## Independent reproductions
+
+- Sencor independently reproduced actaseal-verify 1.0.3's results on its
+  own test packets. Its earlier packets are kept as received in
+  [`conformance/external/sencor_2026-11-23/`](conformance/external/sencor_2026-11-23/).
+
 ## Repo layout
 
 ```
