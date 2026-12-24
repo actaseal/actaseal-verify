@@ -1,0 +1,8 @@
+{
+  "exit_code": 1,
+  "must_include_failure_substrings": [
+    "CHAIN_START_MISSING"
+  ],
+  "proves": "A manifest that does not say where the slice starts. A slice that starts at the beginning of the ledger says so with null; leaving the field out is not the same statement.",
+  "verified": false
+}

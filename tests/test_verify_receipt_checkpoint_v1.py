@@ -13,11 +13,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import generate_demo_packet as gen  # noqa: E402
+
 VERIFIER = ROOT / "verify_receipt.py"
 
 MODE_SIGNATURE_VERIFIED = "SIGNATURE_VERIFIED"
@@ -64,10 +68,23 @@ def _unsigned_receipt(**overrides):
     return fields
 
 
-def _chain(receipt, previous_event_hash="genesis"):
-    event1 = {"event_hash": "e1", "previous_event_hash": previous_event_hash}
-    event2 = {"event_hash": receipt["ledger_entry_hash"], "previous_event_hash": "e1"}
-    return [event1, event2]
+COMMON = dict(
+    tenant_id="t", workspace_id="w", actor_id="gateway", action_id="a-1", action_type="refund_request",
+    timestamp="2026-07-17T00:00:00+00:00",
+)
+
+
+def _receipt_and_chain(private_key, record_receipt_hash=True):
+    """A signed receipt, and a real chain: its decision event, then an event recording the receipt's hash."""
+    events = []
+    gen._append_event(events, event_type="ActionSubmitted", payload={}, previous_event_hash=None, **COMMON)
+    gen._append_event(events, event_type="Finalized", payload={"decision": "ALLOW"},
+                      previous_event_hash=events[-1]["event_hash"], **COMMON)
+    unsigned = _unsigned_receipt(ledger_entry_hash=events[-1]["event_hash"])
+    payload = {"receipt_hash": gen.canonical_hash(unsigned)} if record_receipt_hash else {}
+    gen._append_event(events, event_type="ReceiptStructured", payload=payload,
+                      previous_event_hash=events[-1]["event_hash"], **COMMON)
+    return _sign(private_key, unsigned), events
 
 
 def _run_cli(tmp_path, document, extra_args=(), name="input.json"):
@@ -83,15 +100,15 @@ def _run_cli(tmp_path, document, extra_args=(), name="input.json"):
 
 def test_rotated_key_receipt_passes_chain_mode_with_correct_verdict_label(tmp_path):
     original_signer, _ = _make_signer()
-    receipt = _sign(original_signer, _unsigned_receipt())
+    receipt, chain = _receipt_and_chain(original_signer)
 
     rotated_away_signer, rotated_away_public_key_hex = _make_signer()
     document = {
         "receipt": receipt,
         "receipt_public_key_hex": rotated_away_public_key_hex,
-        "ledger_slice": _chain(receipt),
+        "ledger_slice": chain,
     }
-    checkpoint_hash = receipt["ledger_entry_hash"]
+    checkpoint_hash = chain[-1]["event_hash"]
 
     result = _run_cli(tmp_path, document, extra_args=["--checkpoint", checkpoint_hash])
 
@@ -103,12 +120,12 @@ def test_rotated_key_receipt_passes_chain_mode_with_correct_verdict_label(tmp_pa
 
 def test_keyless_mode_with_no_key_at_all_passes_via_checkpoint(tmp_path):
     signer, _ = _make_signer()
-    receipt = _sign(signer, _unsigned_receipt())
+    receipt, chain = _receipt_and_chain(signer)
     document = {
         "receipt": receipt,
-        "ledger_slice": _chain(receipt),
+        "ledger_slice": chain,
     }
-    result = _run_cli(tmp_path, document, extra_args=["--checkpoint", receipt["ledger_entry_hash"]])
+    result = _run_cli(tmp_path, document, extra_args=["--checkpoint", chain[-1]["event_hash"]])
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert MODE_CHAIN_VERIFIED_KEY_UNKNOWN in result.stdout
@@ -116,13 +133,13 @@ def test_keyless_mode_with_no_key_at_all_passes_via_checkpoint(tmp_path):
 
 def test_valid_signature_still_wins_and_reports_signature_verified_even_with_checkpoint(tmp_path):
     signer, public_key_hex = _make_signer()
-    receipt = _sign(signer, _unsigned_receipt())
+    receipt, chain = _receipt_and_chain(signer)
     document = {
         "receipt": receipt,
         "receipt_public_key_hex": public_key_hex,
-        "ledger_slice": _chain(receipt),
+        "ledger_slice": chain,
     }
-    result = _run_cli(tmp_path, document, extra_args=["--checkpoint", receipt["ledger_entry_hash"]])
+    result = _run_cli(tmp_path, document, extra_args=["--checkpoint", chain[-1]["event_hash"]])
 
     assert result.returncode == 0
     assert MODE_SIGNATURE_VERIFIED in result.stdout
@@ -131,8 +148,8 @@ def test_valid_signature_still_wins_and_reports_signature_verified_even_with_che
 
 def test_tampered_chain_fails_and_reports_neither_pass_mode(tmp_path):
     signer, _ = _make_signer()
-    receipt = _sign(signer, _unsigned_receipt())
-    tampered_chain = _chain(receipt)
+    receipt, chain = _receipt_and_chain(signer)
+    tampered_chain = [dict(event) for event in chain]
     tampered_chain[1]["previous_event_hash"] = "not-e1"  # break the link
 
     unrelated_signer, unrelated_public_key_hex = _make_signer()
@@ -142,7 +159,7 @@ def test_tampered_chain_fails_and_reports_neither_pass_mode(tmp_path):
         "ledger_slice": tampered_chain,
     }
     result = _run_cli(
-        tmp_path, document, extra_args=["--checkpoint", receipt["ledger_entry_hash"]], name="b.json"
+        tmp_path, document, extra_args=["--checkpoint", chain[-1]["event_hash"]], name="b.json"
     )
 
     assert result.returncode == 1
@@ -170,10 +187,10 @@ def test_checkpoint_verdict_is_a_third_distinct_result_never_conflated():
 
 def test_checkpoint_hash_not_in_slice_fails_with_specific_reason(tmp_path):
     signer, _ = _make_signer()
-    receipt = _sign(signer, _unsigned_receipt())
+    receipt, chain = _receipt_and_chain(signer)
     document = {
         "receipt": receipt,
-        "ledger_slice": _chain(receipt),
+        "ledger_slice": chain,
     }
     result = _run_cli(tmp_path, document, extra_args=["--checkpoint", "not-in-the-slice"])
 
@@ -183,7 +200,7 @@ def test_checkpoint_hash_not_in_slice_fails_with_specific_reason(tmp_path):
 
 def test_missing_checkpoint_value_is_malformed_input(tmp_path):
     signer, public_key_hex = _make_signer()
-    receipt = _sign(signer, _unsigned_receipt())
+    receipt, chain = _receipt_and_chain(signer)
     document = {"receipt": receipt, "receipt_public_key_hex": public_key_hex}
     result = _run_cli(tmp_path, document, extra_args=["--checkpoint"])
 
@@ -195,3 +212,80 @@ def test_has_no_external_imports_beyond_cryptography_stdlib():
     """Same posture as verify.py: standalone, no actaseal imports."""
     source = VERIFIER.read_text(encoding="utf-8")
     assert "import actaseal" not in source
+
+
+def _fails(tmp_path, document, code, *extra_args):
+    result = _run_cli(tmp_path, document, extra_args=extra_args)
+    assert result.returncode == 1 and result.stdout.startswith("FAIL"), result.stdout + result.stderr
+    assert code in result.stdout, result.stdout
+
+
+def test_a_made_up_receipt_and_chain_do_not_pass_on_a_known_checkpoint(tmp_path):
+    checkpoint = "c" * 64
+    document = {
+        "receipt": dict(_unsigned_receipt(ledger_entry_hash="b" * 64), signature="00" * 64),
+        "ledger_slice": [
+            {"event_hash": "b" * 64, "previous_event_hash": None},
+            {"event_hash": checkpoint, "previous_event_hash": "b" * 64},
+        ],
+    }
+    _fails(tmp_path, document, "MALFORMED_LEDGER_EVENT", "--checkpoint", checkpoint)
+
+
+def test_full_events_with_made_up_hashes_do_not_pass(tmp_path):
+    receipt, chain = _receipt_and_chain(_make_signer()[0])
+    checkpoint = chain[-1]["event_hash"]
+    altered = dict(receipt, decision="BLOCK")
+    unsigned = {k: v for k, v in altered.items() if k != "signature"}
+    chain[-1] = dict(chain[-1], payload={"receipt_hash": gen.canonical_hash(unsigned)})
+    _fails(tmp_path, {"receipt": altered, "ledger_slice": chain}, "PAYLOAD_HASH_MISMATCH", "--checkpoint", checkpoint)
+
+
+def test_an_altered_receipt_is_not_carried_by_a_real_chain(tmp_path):
+    receipt, chain = _receipt_and_chain(_make_signer()[0])
+    document = {"receipt": dict(receipt, decision="BLOCK"), "ledger_slice": chain}
+    _fails(tmp_path, document, "CHECKPOINT_RECEIPT_NOT_COMMITTED", "--checkpoint", chain[-1]["event_hash"])
+
+
+def test_a_chain_that_never_recorded_the_receipt_does_not_carry_it(tmp_path):
+    receipt, chain = _receipt_and_chain(_make_signer()[0], record_receipt_hash=False)
+    document = {"receipt": receipt, "ledger_slice": chain}
+    _fails(tmp_path, document, "CHECKPOINT_RECEIPT_NOT_COMMITTED", "--checkpoint", chain[-1]["event_hash"])
+
+
+def test_a_checkpoint_before_the_receipts_entry_does_not_cover_it(tmp_path):
+    receipt, chain = _receipt_and_chain(_make_signer()[0])
+    document = {"receipt": receipt, "ledger_slice": chain}
+    _fails(tmp_path, document, "CHECKPOINT_BEFORE_RECEIPT_ENTRY", "--checkpoint", chain[0]["event_hash"])
+
+
+def test_a_pinned_key_that_refuses_the_receipt_is_not_overridden_by_a_checkpoint(tmp_path):
+    signer, public_key_hex = _make_signer()
+    receipt, chain = _receipt_and_chain(signer)
+    document = {"receipt": receipt, "receipt_public_key_hex": public_key_hex, "ledger_slice": chain}
+    _fails(tmp_path, document, "RECEIPT_KEY_NOT_TRUSTED", "--checkpoint", chain[-1]["event_hash"],
+           "--receipt-public-key", _make_signer()[1])
+
+
+@pytest.mark.parametrize("with_checkpoint", [False, True])
+@pytest.mark.parametrize("change,code", [
+    ({"payload": {"amount": "999999.00"}}, "PAYLOAD_HASH_MISMATCH"),
+    ({"amount": "999999.00"}, "UNBOUND_EVENT_FIELD"),
+])
+def test_an_edited_event_fails_even_with_a_valid_signature(tmp_path, with_checkpoint, change, code):
+    signer, public_key_hex = _make_signer()
+    receipt, chain = _receipt_and_chain(signer)
+    checkpoint = chain[-1]["event_hash"]
+    chain[0] = dict(chain[0], **change)
+    document = {"receipt": receipt, "receipt_public_key_hex": public_key_hex, "ledger_slice": chain}
+    _fails(tmp_path, document, code, *(["--checkpoint", checkpoint] if with_checkpoint else []))
+
+
+def test_a_repeated_name_is_refused(tmp_path):
+    signer, public_key_hex = _make_signer()
+    receipt, _ = _receipt_and_chain(signer)
+    text = json.dumps({"receipt": receipt, "receipt_public_key_hex": public_key_hex})
+    path = tmp_path / "twice.json"
+    path.write_text(text.replace('"decision": "ALLOW"', '"decision": "DENY", "decision": "ALLOW"', 1))
+    result = subprocess.run([sys.executable, str(VERIFIER), str(path)], capture_output=True, text=True)
+    assert result.returncode == 2 and "DUPLICATE_JSON_KEY" in result.stdout, result.stdout

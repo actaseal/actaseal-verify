@@ -52,7 +52,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from generate_demo_packet import build_packet, canonical_dumps  # noqa: E402
+from generate_demo_packet import _append_event, build_packet, canonical_dumps, canonical_hash  # noqa: E402
 
 VECTORS_DIR = Path(__file__).resolve().parent / "vectors"
 
@@ -329,20 +329,39 @@ def _unsigned_checkpoint_receipt():
     )
 
 
-def _checkpoint_chain(receipt, previous_event_hash="genesis"):
-    return [
-        {"event_hash": "e1", "previous_event_hash": previous_event_hash},
-        {"event_hash": receipt["ledger_entry_hash"], "previous_event_hash": "e1"},
-    ]
+def _receipt_in_chain(private_key, *, record_receipt_hash=True, **overrides):
+    """A signed receipt and the ledger events around it, the way a
+    gateway writes them: the decision event the receipt names, then an
+    event recording the receipt's own hash. Returns (receipt, events);
+    the last event's hash is the checkpoint."""
+    fields = _unsigned_checkpoint_receipt()
+    common = dict(
+        tenant_id="demo-tenant", workspace_id="demo-workspace", actor_id="gateway",
+        action_id="refund-demo-001", action_type="refund_request",
+    )
+    events: list[dict] = []
+    _append_event(events, event_type="ActionSubmitted", timestamp="2026-07-17T00:00:00+00:00",
+                  payload={"action_packet_hash": fields["action_hash"]}, previous_event_hash=None, **common)
+    _append_event(events, event_type="Finalized", timestamp="2026-07-17T00:00:01+00:00",
+                  payload={"action_packet_hash": fields["action_hash"], "decision": fields["decision"]},
+                  previous_event_hash=events[-1]["event_hash"], **common)
+    fields.update(ledger_entry_hash=events[-1]["event_hash"], **overrides)
+    payload = {"action_packet_hash": fields["action_hash"], "signed": True}
+    if record_receipt_hash:
+        payload["receipt_hash"] = canonical_hash(fields)
+    _append_event(events, event_type="ReceiptStructured", timestamp="2026-07-17T00:00:02+00:00",
+                  payload=payload, previous_event_hash=events[-1]["event_hash"], **common)
+    return _sign_receipt_fields(private_key, fields), events
 
 
-def _write_receipt_vector(directory: Path, document: dict, *, mode: str, exit_code: int, proves: str,
+def _write_receipt_vector(directory: Path, document: dict, *, checkpoint: str, mode: str, exit_code: int, proves: str,
                            must_include: list[str] | None = None) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "input.json").write_text(_canonical_receipt_dumps(document), encoding="utf-8")
     (directory / "expected.json").write_text(
         json.dumps(
             {
+                "checkpoint": checkpoint,
                 "exit_code": exit_code,
                 "mode": mode,
                 "must_include_substrings": must_include or [],
@@ -363,16 +382,17 @@ def build_receipt_checkpoint_signature_verified_vector() -> None:
     supplied and would independently pass on its own."""
     private_key = _fixed_ed25519_key("receipt_checkpoint:signature_verified")
     public_key_hex = private_key.public_key().public_bytes_raw().hex()
-    receipt = _sign_receipt_fields(private_key, _unsigned_checkpoint_receipt())
+    receipt, events = _receipt_in_chain(private_key)
     document = {
         "receipt": receipt,
         "receipt_public_key_hex": public_key_hex,
-        "ledger_slice": _checkpoint_chain(receipt),
+        "ledger_slice": events,
     }
     directory = VECTORS_DIR / "receipt_checkpoint" / "signature_verified"
     _write_receipt_vector(
         directory,
         document,
+        checkpoint=events[-1]["event_hash"],
         mode="SIGNATURE_VERIFIED",
         exit_code=0,
         proves="A receipt whose signing key resolves and independently verifies passes as "
@@ -389,24 +409,25 @@ def build_receipt_checkpoint_key_unknown_vector() -> None:
     hash-linkage alone, reported as the distinct CHAIN_VERIFIED_KEY_UNKNOWN
     verdict, never as SIGNATURE_VERIFIED."""
     signing_key = _fixed_ed25519_key("receipt_checkpoint:key_unknown:signing")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
+    receipt, events = _receipt_in_chain(signing_key)
 
     unrelated_key = _fixed_ed25519_key("receipt_checkpoint:key_unknown:unrelated")
     unrelated_public_key_hex = unrelated_key.public_key().public_bytes_raw().hex()
     document = {
         "receipt": receipt,
         "receipt_public_key_hex": unrelated_public_key_hex,
-        "ledger_slice": _checkpoint_chain(receipt),
+        "ledger_slice": events,
     }
     directory = VECTORS_DIR / "receipt_checkpoint" / "key_unknown"
     _write_receipt_vector(
         directory,
         document,
+        checkpoint=events[-1]["event_hash"],
         mode="CHAIN_VERIFIED_KEY_UNKNOWN",
         exit_code=0,
         proves="A receipt presented with an unresolvable/rotated-away signing key still PASSes "
-        "when its ledger_entry_hash is bound into an unbroken chain that also contains the "
-        "out-of-band --checkpoint hash -- reported as CHAIN_VERIFIED_KEY_UNKNOWN, a third "
+        "when the unbroken, recomputed chain holds its ledger_entry_hash, then an event that "
+        "records the receipt's own hash, and the out-of-band --checkpoint at or after both -- reported as CHAIN_VERIFIED_KEY_UNKNOWN, a third "
         "verdict distinct from SIGNATURE_VERIFIED and never conflated with it.",
     )
 
@@ -417,12 +438,12 @@ def build_receipt_checkpoint_tampered_vector() -> None:
     is reachable, the generic FAIL applies, distinct from both PASS
     modes."""
     signing_key = _fixed_ed25519_key("receipt_checkpoint:tampered:signing")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
+    receipt, events = _receipt_in_chain(signing_key)
 
     unrelated_key = _fixed_ed25519_key("receipt_checkpoint:tampered:unrelated")
     unrelated_public_key_hex = unrelated_key.public_key().public_bytes_raw().hex()
-    tampered_chain = _checkpoint_chain(receipt)
-    tampered_chain[1]["previous_event_hash"] = "not-e1"
+    tampered_chain = [dict(event) for event in events]
+    tampered_chain[1]["previous_event_hash"] = "0" * 64
     document = {
         "receipt": receipt,
         "receipt_public_key_hex": unrelated_public_key_hex,
@@ -432,12 +453,59 @@ def build_receipt_checkpoint_tampered_vector() -> None:
     _write_receipt_vector(
         directory,
         document,
+        checkpoint=events[-1]["event_hash"],
         mode="FAIL",
         exit_code=1,
         must_include=["CHAIN_BROKEN"],
         proves="A tampered ledger slice (broken previous_event_hash link) combined with an "
         "unresolvable signing key fails outright -- neither SIGNATURE_VERIFIED nor "
         "CHAIN_VERIFIED_KEY_UNKNOWN is reachable.",
+    )
+
+
+def build_receipt_checkpoint_forgery_vectors() -> None:
+    """Without a usable signature the chain has to carry what the receipt
+    says. Two ways it does not: links between hashes nobody recomputed,
+    and a real chain that never recorded this receipt."""
+    signing_key = _fixed_ed25519_key("receipt_checkpoint:forgery")
+    checkpoint = "c" * 64
+    forged = dict(_unsigned_checkpoint_receipt(), ledger_entry_hash="b" * 64, signature="00" * 64)
+    _write_receipt_vector(
+        VECTORS_DIR / "receipt_checkpoint" / "made_up_chain",
+        {
+            "receipt": forged,
+            "ledger_slice": [
+                {"event_hash": "b" * 64, "previous_event_hash": None},
+                {"event_hash": checkpoint, "previous_event_hash": "b" * 64},
+            ],
+        },
+        checkpoint=checkpoint,
+        mode="FAIL",
+        exit_code=1,
+        must_include=["MALFORMED_LEDGER_EVENT"],
+        proves="Anyone who has seen a published checkpoint hash can write two objects whose hashes "
+        "link to it. The events must recompute to those hashes, or nothing has been shown.",
+    )
+    receipt, events = _receipt_in_chain(signing_key, record_receipt_hash=False)
+    _write_receipt_vector(
+        VECTORS_DIR / "receipt_checkpoint" / "receipt_hash_never_recorded",
+        {"receipt": receipt, "ledger_slice": events},
+        checkpoint=events[-1]["event_hash"],
+        mode="FAIL",
+        exit_code=1,
+        must_include=["CHECKPOINT_RECEIPT_NOT_COMMITTED"],
+        proves="A genuine chain that never recorded the receipt's hash fixes where the receipt sits "
+        "but not what it says. Without a usable signature that is not enough.",
+    )
+    receipt, events = _receipt_in_chain(signing_key)
+    _write_receipt_vector(
+        VECTORS_DIR / "receipt_checkpoint" / "receipt_altered",
+        {"receipt": dict(receipt, decision="BLOCK"), "ledger_slice": events},
+        checkpoint=events[-1]["event_hash"],
+        mode="FAIL",
+        exit_code=1,
+        must_include=["CHECKPOINT_RECEIPT_NOT_COMMITTED"],
+        proves="The receipt's decision was changed, so it no longer matches the hash the chain recorded.",
     )
 
 
@@ -498,12 +566,12 @@ def build_scitt_default_not_evaluated_vector() -> None:
     default, False). The cryptographic check never ran -- there was no
     key to check -- and nothing was refused: NOT_EVALUATED / ACCEPTED."""
     signing_key = _fixed_ed25519_key("scitt_result:default_not_evaluated")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
-    document = {"receipt": receipt, "ledger_slice": _checkpoint_chain(receipt)}
+    receipt, events = _receipt_in_chain(signing_key)
+    document = {"receipt": receipt, "ledger_slice": events}
     directory = SCITT_RESULT_VECTORS_DIR / "default_not_evaluated"
     result = _write_scitt_result_vector(
         directory, document,
-        checkpoint=receipt["ledger_entry_hash"], trust_material_complete=False,
+        checkpoint=events[-1]["event_hash"], trust_material_complete=False,
         proves="No receipt_public_key_hex at all, a --checkpoint that resolves via hash-linkage, "
         "and no --trust-material-complete declaration (the default): verdict NOT_EVALUATED "
         "(no key existed to check), disposition ACCEPTED (the default is incomplete trust "
@@ -520,12 +588,12 @@ def build_scitt_declared_complete_refused_vector() -> None:
     boundary: still NOT_EVALUATED (the crypto check still never ran),
     but now REFUSED_BY_POLICY instead of ACCEPTED."""
     signing_key = _fixed_ed25519_key("scitt_result:default_not_evaluated")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
-    document = {"receipt": receipt, "ledger_slice": _checkpoint_chain(receipt)}
+    receipt, events = _receipt_in_chain(signing_key)
+    document = {"receipt": receipt, "ledger_slice": events}
     directory = SCITT_RESULT_VECTORS_DIR / "declared_complete_refused"
     result = _write_scitt_result_vector(
         directory, document,
-        checkpoint=receipt["ledger_entry_hash"], trust_material_complete=True,
+        checkpoint=events[-1]["event_hash"], trust_material_complete=True,
         proves="Identical input and checkpoint to default_not_evaluated/ -- only "
         "--trust-material-complete differs. verdict stays NOT_EVALUATED (the verdict never "
         "changes because of a policy declaration); disposition becomes REFUSED_BY_POLICY.",
@@ -544,7 +612,7 @@ def build_scitt_empty_trust_refused_vector() -> None:
     attempted and failed, a relying party simply declared it will not
     trust what (nothing) it was given."""
     signing_key = _fixed_ed25519_key("scitt_result:empty_trust")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
+    receipt, events = _receipt_in_chain(signing_key)
     document = {"receipt": receipt}
     directory = SCITT_RESULT_VECTORS_DIR / "empty_trust_refused"
     result = _write_scitt_result_vector(
@@ -566,7 +634,7 @@ def build_scitt_signature_invalid_vector() -> None:
     completeness declaration. Two sibling directories, same tampered
     artifact, differing only in the flag."""
     signing_key = _fixed_ed25519_key("scitt_result:signature_invalid")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
+    receipt, events = _receipt_in_chain(signing_key)
     tampered_signature = bytes.fromhex(receipt["signature"])
     tampered_signature = bytes([tampered_signature[0] ^ 0xFF]) + tampered_signature[1:]
     receipt = dict(receipt, signature=tampered_signature.hex())
@@ -602,9 +670,9 @@ def build_scitt_valid_signature_broken_chain_vector() -> None:
     regardless of the flag's value) -- generated once, under the
     default (False), not as a flag-paired pair like (d) above."""
     signing_key = _fixed_ed25519_key("scitt_result:valid_signature_broken_chain")
-    receipt = _sign_receipt_fields(signing_key, _unsigned_checkpoint_receipt())
-    tampered_chain = _checkpoint_chain(receipt)
-    tampered_chain[1]["previous_event_hash"] = "not-e1"
+    receipt, events = _receipt_in_chain(signing_key)
+    tampered_chain = [dict(event) for event in events]
+    tampered_chain[1]["previous_event_hash"] = "0" * 64
     document = {
         "receipt": receipt,
         "receipt_public_key_hex": signing_key.public_key().public_bytes_raw().hex(),
@@ -714,6 +782,43 @@ def build_packet_checkpoint_vectors() -> None:
     )
 
 
+def build_unbound_content_vectors() -> None:
+    """Content no hash or signature covers must not sit in a packet that
+    verifies as if it were part of the evidence. Each case takes a valid
+    packet and adds or removes one thing; no hash is changed."""
+    def fresh(name):
+        return build_packet(anchored=True, signing_key=_fixed_ed25519_key(name))
+
+    def write(name, parts, code, proves):
+        directory = VECTORS_DIR / name
+        _write_packet(directory, *parts)
+        _write_expected(directory, verified=False, must_include=[code], proves=proves)
+        return directory
+
+    manifest, receipt, events, *docs = fresh("unbound_event_field")
+    events = [dict(events[0]), dict(events[1], amount="999999.00"), *events[2:]]
+    write("unbound_event_field", (manifest, receipt, events, *docs), "UNBOUND_EVENT_FIELD",
+          "A ledger event with one extra top-level field. Its hashes still recompute, because they are "
+          "taken over the named fields only, so the extra field must fail by name.")
+
+    manifest, *rest = fresh("unbound_settlement_field")
+    manifest = dict(manifest, settlement_anchor=dict(manifest["settlement_anchor"], amount_usd="999999.00"))
+    write("unbound_settlement_field", (manifest, *rest), "SETTLEMENT_ANCHOR_INVALID",
+          "An extra field beside a signed settlement anchor, outside what the signature covers.")
+
+    manifest, *rest = fresh("chain_start_missing")
+    manifest = {k: v for k, v in manifest.items() if k != "chain_start_previous_event_hash"}
+    write("chain_start_missing", (manifest, *rest), "CHAIN_START_MISSING",
+          "A manifest that does not say where the slice starts. A slice that starts at the beginning of the "
+          "ledger says so with null; leaving the field out is not the same statement.")
+
+    directory = write("duplicate_json_key", fresh("duplicate_json_key"), "DUPLICATE_JSON_KEY",
+                      "receipt.json names decision twice, first DENY and then the signed ALLOW. A person reads the "
+                      "first, most parsers keep the last. Input that two readers can read differently is refused.")
+    text = (directory / "receipt.json").read_text(encoding="utf-8")
+    (directory / "receipt.json").write_text('{"decision":"DENY",' + text[1:], encoding="utf-8")
+
+
 def write_pin() -> None:
     entries = []
     for path in sorted(VECTORS_DIR.rglob("*")):
@@ -731,6 +836,10 @@ DISPUTE_PACKET_VECTOR_NAMES = (
     "rotated_key_still_verifies",
     "verifier_digest_valid",
     "verifier_digest_tampered",
+    "unbound_event_field",
+    "unbound_settlement_field",
+    "chain_start_missing",
+    "duplicate_json_key",
 )
 
 
@@ -765,6 +874,8 @@ def main() -> int:
     build_receipt_checkpoint_signature_verified_vector()
     build_receipt_checkpoint_key_unknown_vector()
     build_receipt_checkpoint_tampered_vector()
+    build_receipt_checkpoint_forgery_vectors()
+    build_unbound_content_vectors()
     build_scitt_default_not_evaluated_vector()
     build_scitt_declared_complete_refused_vector()
     build_scitt_empty_trust_refused_vector()

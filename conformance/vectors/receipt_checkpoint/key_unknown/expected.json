@@ -1,6 +1,7 @@
 {
+  "checkpoint": "1834e539fd426f7a8bdf7b3018a751bd451b20b4cd285b00d3c9f06bac3a7cf7",
   "exit_code": 0,
   "mode": "CHAIN_VERIFIED_KEY_UNKNOWN",
   "must_include_substrings": [],
-  "proves": "A receipt presented with an unresolvable/rotated-away signing key still PASSes when its ledger_entry_hash is bound into an unbroken chain that also contains the out-of-band --checkpoint hash -- reported as CHAIN_VERIFIED_KEY_UNKNOWN, a third verdict distinct from SIGNATURE_VERIFIED and never conflated with it."
+  "proves": "A receipt presented with an unresolvable/rotated-away signing key still PASSes when the unbroken, recomputed chain holds its ledger_entry_hash, then an event that records the receipt's own hash, and the out-of-band --checkpoint at or after both -- reported as CHAIN_VERIFIED_KEY_UNKNOWN, a third verdict distinct from SIGNATURE_VERIFIED and never conflated with it."
 }

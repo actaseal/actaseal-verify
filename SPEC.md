@@ -1,7 +1,8 @@
 # ActaSeal dispute packet format (`dispute_packet.v1`)
 
-A packet is a directory (or zip of that directory) containing exactly
-these members:
+A packet is a directory (or zip of that directory) containing
+these members (a verifier names any other file it finds, and does not
+treat it as verified):
 
 | File | Purpose |
 |---|---|
@@ -56,6 +57,11 @@ event_type, tenant_id, workspace_id, actor_id, action_id, action_type,
 timestamp, schema_version, payload, payload_hash, previous_event_hash,
 event_id, event_hash
 ```
+
+An event carries these fields and no others. The hashes below are taken
+over the named fields only, so a verifier must refuse an event with an
+extra field: nothing covers it. A repeated name inside any JSON object in
+the packet makes the packet unreadable.
 
 Derivation (must hold for every event):
 

@@ -1,0 +1,8 @@
+{
+  "exit_code": 1,
+  "must_include_failure_substrings": [
+    "DUPLICATE_JSON_KEY"
+  ],
+  "proves": "receipt.json names decision twice, first DENY and then the signed ALLOW. A person reads the first, most parsers keep the last. Input that two readers can read differently is refused.",
+  "verified": false
+}

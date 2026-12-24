@@ -1,0 +1,8 @@
+{
+  "exit_code": 1,
+  "must_include_failure_substrings": [
+    "SETTLEMENT_ANCHOR_INVALID"
+  ],
+  "proves": "An extra field beside a signed settlement anchor, outside what the signature covers.",
+  "verified": false
+}

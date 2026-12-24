@@ -1,6 +1,6 @@
 {
   "name": "@actaseal/verify",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Minimal, zero-dependency JS/WebCrypto port of ActaSeal's offline dispute-packet verifier (chain integrity + Ed25519 receipt signature only -- see README for exact scope and what it does NOT check).",
   "main": "verify_min.js",
   "files": [

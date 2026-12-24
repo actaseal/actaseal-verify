@@ -1,0 +1,9 @@
+{
+  "checkpoint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "exit_code": 1,
+  "mode": "FAIL",
+  "must_include_substrings": [
+    "MALFORMED_LEDGER_EVENT"
+  ],
+  "proves": "Anyone who has seen a published checkpoint hash can write two objects whose hashes link to it. The events must recompute to those hashes, or nothing has been shown."
+}

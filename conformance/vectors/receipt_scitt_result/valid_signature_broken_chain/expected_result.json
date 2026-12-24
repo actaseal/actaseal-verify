@@ -15,7 +15,7 @@
       },
       {
         "check": "legacy_chain",
-        "detail": "CHAIN_BROKEN: event 1",
+        "detail": "CHAIN_BROKEN: event 1; EVENT_ID_MISMATCH: event 1; EVENT_HASH_MISMATCH: event 1",
         "status": "failed"
       },
       {

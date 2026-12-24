@@ -36,6 +36,7 @@
     "action_type", "timestamp", "schema_version", "payload", "payload_hash",
     "previous_event_hash",
   ];
+  const EVENT_FIELDS = new Set([...EVENT_MATERIAL_FIELDS, "event_id", "event_hash"]);
 
   // RFC 8785-adjacent canonical JSON: sorted object keys, compact
   // separators -- matches Python's json.dumps(sort_keys=True,
@@ -64,6 +65,33 @@
     throw new Error("canonicalDumps: unsupported type " + typeof value);
   }
 
+  // JSON.parse keeps the last of two members with the same name, so a
+  // person can read one value while the hash covers another. Same rule as
+  // verify.py: a repeated name makes the input unreadable.
+  function parseStrict(text) {
+    const value = JSON.parse(text);
+    const open = [];
+    const token = /"(?:[^"\\]|\\.)*"|[{}\[\],:]/g;
+    let match;
+    while ((match = token.exec(text)) !== null) {
+      const top = open[open.length - 1];
+      const t = match[0];
+      if (t === "{") open.push({ names: new Set(), expectName: true });
+      else if (t === "[") open.push({ names: null, expectName: false });
+      else if (t === "}" || t === "]") open.pop();
+      else if (t === ",") { if (top && top.names) top.expectName = true; }
+      else if (t !== ":" && top && top.names && top.expectName) {
+        const name = JSON.parse(t);
+        if (top.names.has(name)) {
+          throw new Error(`DUPLICATE_JSON_KEY: ${t} appears twice in the same object`);
+        }
+        top.names.add(name);
+        top.expectName = false;
+      }
+    }
+    return value;
+  }
+
   function bytesToHex(bytes) {
     return Array.from(new Uint8Array(bytes)).map((b) => b.toString(16).padStart(2, "0")).join("");
   }
@@ -90,7 +118,9 @@
       failures.push("EMPTY_LEDGER_SLICE");
       return;
     }
-    if ((events[0].previous_event_hash ?? null) !== (manifest.chain_start_previous_event_hash ?? null)) {
+    if (!Object.hasOwn(manifest, "chain_start_previous_event_hash")) {
+      failures.push("CHAIN_START_MISSING: manifest.json does not say where this slice starts");
+    } else if ((events[0].previous_event_hash ?? null) !== manifest.chain_start_previous_event_hash) {
       failures.push("CHAIN_START_MISMATCH");
     }
     let previousHash = null;
@@ -98,7 +128,14 @@
       const event = events[index];
       try {
         const material = {};
+        for (const field of EVENT_FIELDS) {
+          if (!Object.hasOwn(event, field)) throw new Error(`'${field}'`);
+        }
         for (const field of EVENT_MATERIAL_FIELDS) material[field] = event[field];
+        const unbound = Object.keys(event).filter((k) => !EVENT_FIELDS.has(k)).sort();
+        if (unbound.length) {
+          failures.push(`UNBOUND_EVENT_FIELD: event ${index} carries ${JSON.stringify(unbound)}, which no hash covers`);
+        }
 
         const payloadHash = await canonicalHash(event.payload);
         if (payloadHash !== event.payload_hash) failures.push(`PAYLOAD_HASH_MISMATCH: event ${index}`);
@@ -162,5 +199,5 @@
     return { verified: failures.length === 0, failures };
   }
 
-  return { canonicalDumps, canonicalHash, verifyEvents, verifyReceipt, verifyPacket };
+  return { parseStrict, canonicalDumps, canonicalHash, verifyEvents, verifyReceipt, verifyPacket };
 });

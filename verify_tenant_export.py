@@ -29,8 +29,32 @@ EVENT_MATERIAL_FIELDS = (
     "payload_hash",
     "previous_event_hash",
 )
+EVENT_FIELDS = frozenset(EVENT_MATERIAL_FIELDS) | {"event_id", "event_hash"}
+ROW_FIELDS = frozenset(("event", "leaf_index", "audit_path"))
+REQUIRED_FILES = ("manifest.json", "seal.json", "events.ndjson", "receipts.ndjson", "keys.json")
 SCHEMA = "tenant_export.v1"
 SEAL_SCHEMA = "tenant_export_seal.v1"
+
+
+def _no_duplicate_names(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("DUPLICATE_JSON_KEY: %r appears twice in the same object" % name)
+        result[name] = value
+    return result
+
+
+def _no_constants(name):
+    raise ValueError("NON_STANDARD_JSON_VALUE: %s is not JSON" % name)
+
+
+def strict_json_loads(text):
+    return json.loads(text, object_pairs_hook=_no_duplicate_names, parse_constant=_no_constants)
+
+
+def member_target(name):
+    return "/".join(part for part in name.replace("\\", "/").split("/") if part not in ("", ".")).casefold()
 
 
 def canonical(value):
@@ -136,48 +160,55 @@ def _scope_failures(manifest, events):
     ]
 
 
+def _not_checked(names, seal, receipts):
+    """What travels in the archive that the seal does not cover, so that it is never read as verified."""
+    notes = ["file: " + name for name in sorted(names) if name not in REQUIRED_FILES and not name.endswith("/")]
+    known = {"payload", "signature_hex", "signer_algorithm", "signer_public_key_hex"}
+    notes += ["seal.json field: " + name for name in sorted(set(seal) - known)]
+    notes += [
+        "receipts.ndjson: tsa_anchor of receipt %d (its timestamp was not checked)" % position
+        for position, receipt in enumerate(receipts)
+        if "tsa_anchor" in receipt
+    ]
+    return notes
+
+
 def verify_archive(path, pinned_public_key_hex=None):
-    """Returns {"verified": bool, "failures": [...], "counts": {...}}."""
+    """Returns {"verified": bool, "failures": [...], "counts": {...}, "not_checked": [...]}
+    ("not_checked" only when the archive could be read)."""
     failures = []
     try:
         with zipfile.ZipFile(path) as archive:
-            names = set(archive.namelist())
-            for required in (
-                "manifest.json",
-                "seal.json",
-                "events.ndjson",
-                "receipts.ndjson",
-                "keys.json",
-            ):
+            names = archive.namelist()
+            targets = [member_target(name) for name in names]
+            repeated = sorted({name for name, target in zip(names, targets) if targets.count(target) > 1})
+            if repeated:
+                return {
+                    "verified": False,
+                    "failures": ["DUPLICATE_ZIP_MEMBER: " + ", ".join(map(repr, repeated))],
+                    "counts": {},
+                }
+            for required in REQUIRED_FILES:
                 if required not in names:
                     return {
                         "verified": False,
                         "failures": ["MISSING_FILE: " + required],
                         "counts": {},
                     }
-            raw = {
-                name: archive.read(name)
-                for name in (
-                    "manifest.json",
-                    "seal.json",
-                    "events.ndjson",
-                    "receipts.ndjson",
-                    "keys.json",
-                )
-            }
-        manifest = json.loads(raw["manifest.json"])
-        seal = json.loads(raw["seal.json"])
+            raw = {name: archive.read(name) for name in REQUIRED_FILES}
+        manifest = strict_json_loads(raw["manifest.json"])
+        seal = strict_json_loads(raw["seal.json"])
         events = [
-            json.loads(line)
-            for line in raw["events.ndjson"].decode("utf-8").splitlines()
+            strict_json_loads(line)
+            for line in raw["events.ndjson"].decode("utf-8").split("\n")
             if line.strip()
         ]
         receipts = [
-            json.loads(line)
-            for line in raw["receipts.ndjson"].decode("utf-8").splitlines()
+            strict_json_loads(line)
+            for line in raw["receipts.ndjson"].decode("utf-8").split("\n")
             if line.strip()
         ]
-        keys = json.loads(raw["keys.json"])
+        keys = strict_json_loads(raw["keys.json"])
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return {"verified": False, "failures": ["UNREADABLE_ARCHIVE: %s" % exc], "counts": {}}
 
@@ -231,6 +262,11 @@ def verify_archive(path, pinned_public_key_hex=None):
                 [bytes.fromhex(h) for h in row["audit_path"]],
             )
             material = {field: event[field] for field in EVENT_MATERIAL_FIELDS}
+            unbound = sorted(set(event) - EVENT_FIELDS) + sorted(set(row) - ROW_FIELDS)
+            if unbound:
+                failures.append("UNBOUND_EVENT_FIELD: event %d carries %r" % (position, unbound))
+            if type(index) is not int:
+                raise ValueError("leaf_index is not a whole number: %r" % (index,))
             if chash(event["payload"]) != event["payload_hash"]:
                 failures.append("PAYLOAD_HASH_MISMATCH: event %d" % position)
             if chash(dict(material, event_id_basis=EVENT_ID_BASIS)) != event["event_id"]:
@@ -276,6 +312,7 @@ def verify_archive(path, pinned_public_key_hex=None):
         "verified": not failures,
         "failures": failures,
         "counts": {"events": len(events), "receipts": len(receipts), "keys": len(keys)},
+        "not_checked": _not_checked(names, seal, receipts),
     }
 
 

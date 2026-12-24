@@ -14,9 +14,11 @@ third-party-verified artifact at all, so its name and meaning are part
 of this file's contract.
 
 Checks, all of which must hold:
+- every file is strict JSON: a name repeated in one object, or a value
+  such as NaN, makes the packet unreadable;
 - every ledger event's payload_hash, event_id, and event_hash recompute
   from its own content (sha256 over canonical JSON: sorted keys, compact
-  separators, no NaN);
+  separators, no NaN), and an event carries no field those hashes miss;
 - the slice is an unbroken hash chain (each previous_event_hash matches
   the prior event) anchored to the manifest's declared chain start;
 - the manifest's action_id, event_count, and chain start match the slice;
@@ -34,8 +36,10 @@ Checks, all of which must hold:
   A missing or inconsistent document fails, naming that document.
 - the manifest's scope_conformance_headline is present and consistent
   with the receipt's scope_conformance and the ScopeEvaluated ledger
-  event (verdict, breach dimensions, recorded scope/action hashes);
-  missing or mismatched fails naming SCOPE_*.
+  event (verdict, breach dimensions, recorded scope/action hashes), and
+  the verdict is re-derived from the recorded intent_scope vs
+  executed_action (draft-xg-payment-dispute-profile-02 s8.2); missing,
+  mismatched or underivable fails naming SCOPE_*.
 
 Trust root: receipt_public_key_hex in manifest.json. It must match the
 signed receipt's signer_pubkey_hash. Pin the gateway operator's
@@ -81,15 +85,20 @@ Usage: python verify.py [packet_dir_or_zip] [--anchors PATH]
   still exists for an explicit call (e.g. a script that wants to fail
   loudly if the directory turns out not to be an archive export, rather
   than silently falling back to the dispute-packet checks). When given,
-  --tsa-ca-cert/--sth-public-key apply only in archive-export mode, to
-  additionally verify the embedded RFC 3161 token / SCITT receipt
-  against a supplied trust root; both are optional even there.
+  --tsa-ca-cert applies only in archive-export mode. --sth-public-key
+  verifies the embedded SCITT receipt in archive-export mode and, in a
+  dispute packet, pins the key a continuity checkpoint (checkpoint.json)
+  must be signed with; without it that checkpoint's key is only the one
+  the packet itself carries. All are optional.
 Exit codes: 0 verified, 1 verification failed or packet unreadable,
 2 unable to run (missing 'cryptography'). Both modes use the same three
 codes.
 """
+import decimal
 import hashlib
 import json
+import os
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -120,9 +129,15 @@ HYBRID_PART_SEPARATOR = "."
 # Continuity-checkpoint failure codes. These names are part of this
 # file's output contract.
 ANCHOR_INCLUSION_PROOF_INVALID = "ANCHOR_INCLUSION_PROOF_INVALID"
+CHECKPOINT_MISSING = "CHECKPOINT_MISSING"
+CHECKPOINT_KEY_MISMATCH = "CHECKPOINT_KEY_MISMATCH"
+CHECKPOINT_KEY_NOT_PINNED = "CHECKPOINT_KEY_NOT_PINNED"
+CONSISTENCY_PROOF_NOT_AT_SIGNED_HEAD = "CONSISTENCY_PROOF_NOT_AT_SIGNED_HEAD"
+CONSISTENCY_OLD_ROOT_NOT_CHECKED = "CONSISTENCY_OLD_ROOT_NOT_CHECKED"
 ANCHOR_CONSISTENCY_PROOF_INVALID = "ANCHOR_CONSISTENCY_PROOF_INVALID"
 ANCHOR_CHECKPOINT_MISMATCH = "ANCHOR_CHECKPOINT_MISMATCH"
 STH_SIGNATURE_INVALID = "STH_SIGNATURE_INVALID"
+ENTRY_POSITION_AMBIGUOUS = "ENTRY_POSITION_AMBIGUOUS"
 
 # RFC 3161 token + SCITT (RFC 9943) receipt
 # verification, additive to this file's existing dispute-packet checks
@@ -183,6 +198,40 @@ EVENT_MATERIAL_FIELDS = (
     "payload_hash",
     "previous_event_hash",
 )
+EVENT_FIELDS = frozenset(EVENT_MATERIAL_FIELDS) | {"event_id", "event_hash"}
+
+
+def _no_duplicate_names(pairs):
+    # Two members with one name: a person or another parser can read the
+    # first value while a hash or signature here covers the last.
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("DUPLICATE_JSON_KEY: %r appears twice in the same object" % name)
+        result[sys.intern(name)] = value
+    return result
+
+
+def _no_constants(name):
+    raise ValueError("NON_STANDARD_JSON_VALUE: %s is not JSON" % name)
+
+
+def strict_json_loads(text):
+    return json.loads(text, object_pairs_hook=_no_duplicate_names, parse_constant=_no_constants)
+
+
+def _plain_int(value, name):
+    if type(value) is not int:
+        raise ValueError("%s is not a whole number: %r" % (name, value))
+    return value
+
+
+def _entry_index(value):
+    # Transparency logs write entry_id as decimal text ("2"). int() alone
+    # would also read 5.9, " 5 " and "05" as an index.
+    if isinstance(value, str) and value.isascii() and value.isdigit() and value == str(int(value)):
+        return int(value)
+    return _plain_int(value, "entry_id")
 
 
 def canonical_dumps(value):
@@ -233,6 +282,12 @@ def _is_unsafe_zip_path(name):
     return ".." in parts
 
 
+def _zip_target(name):
+    # "./manifest.json", "Manifest.json" and "manifest.json" can all land on
+    # one file when extracted, so they count as the same member.
+    return "/".join(part for part in name.replace("\\", "/").split("/") if part not in ("", ".")).casefold()
+
+
 def _validate_zip_members(zf):
     infos = zf.infolist()
     if len(infos) > _ZIP_MAX_MEMBERS:
@@ -240,9 +295,9 @@ def _validate_zip_members(zf):
     seen_names = set()
     total_uncompressed = 0
     for info in infos:
-        if info.filename in seen_names:
+        if _zip_target(info.filename) in seen_names:
             raise UnsafeZipError(DUPLICATE_ZIP_MEMBER, "duplicate member name: %r" % info.filename)
-        seen_names.add(info.filename)
+        seen_names.add(_zip_target(info.filename))
         if _is_unsafe_zip_path(info.filename):
             raise UnsafeZipError(UNSAFE_ZIP_MEMBER_NAME, "unsafe member path: %r" % info.filename)
         if _is_symlink_member(info):
@@ -264,7 +319,7 @@ def _validate_zip_members(zf):
             raise UnsafeZipError(ZIP_TOTAL_TOO_LARGE, "zip's total uncompressed size exceeds the cap of %d bytes" % _ZIP_MAX_TOTAL_BYTES)
 
 
-def resolve_packet_base(path_str):
+def resolve_packet_base(path_str, extracted=None):
     """Turns the caller's positional argument into a directory to read
     manifest.json (etc.) from -- extracting a .zip into a fresh temp
     directory first if that's what was given. This is the actual shape
@@ -275,13 +330,18 @@ def resolve_packet_base(path_str):
     was expected -- not the confusing NotADirectoryError/errno 20 that
     naively joining "<path>/manifest.json" onto a .zip file used to
     produce (indistinguishable from a tampered packet to a reader who
-    doesn't already know what errno 20 means)."""
+    doesn't already know what errno 20 means).
+
+    The temp directory a .zip was extracted into is appended to
+    `extracted`, when given, for the caller to delete."""
     path = Path(path_str)
     if path.is_dir():
         return path
     if path.is_file():
         if zipfile.is_zipfile(path):
             extract_dir = Path(tempfile.mkdtemp(prefix="actaseal-verify-"))
+            if extracted is not None:
+                extracted.append(extract_dir)
             with zipfile.ZipFile(path) as zf:
                 _validate_zip_members(zf)
                 zf.extractall(extract_dir)
@@ -293,37 +353,49 @@ def resolve_packet_base(path_str):
     raise ValueError("no such file or directory: %r" % str(path))
 
 
+def _load_ledger_slice(base):
+    # Line by line, not splitlines(): that also splits on characters such as
+    # U+2028, which are legal unescaped inside a JSON string.
+    events = []
+    with open(base / "ledger_slice.ndjson", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                event = strict_json_loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("each ledger_slice.ndjson line must be a JSON object, got %s" % type(event).__name__)
+                events.append(event)
+    return events
+
+
 def load_packet(base):
-    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
-    receipt = json.loads((base / "receipt.json").read_text(encoding="utf-8"))
+    manifest = strict_json_loads((base / "manifest.json").read_text(encoding="utf-8"))
+    receipt = strict_json_loads((base / "receipt.json").read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("manifest.json must be a JSON object, got %s" % type(manifest).__name__)
     if not isinstance(receipt, dict):
         raise ValueError("receipt.json must be a JSON object, got %s" % type(receipt).__name__)
-    events = []
-    for line in (base / "ledger_slice.ndjson").read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            event = json.loads(line)
-            if not isinstance(event, dict):
-                raise ValueError("each ledger_slice.ndjson line must be a JSON object, got %s" % type(event).__name__)
-            events.append(event)
-    return manifest, receipt, events
+    return manifest, receipt, _load_ledger_slice(base)
 
 
 def verify_events(manifest, events, failures):
     if manifest.get("schema_version") != SCHEMA_VERSION:
         failures.append("MANIFEST_SCHEMA_MISMATCH")
-    if manifest.get("event_count") != len(events):
+    if type(manifest.get("event_count")) is not int or manifest["event_count"] != len(events):
         failures.append("EVENT_COUNT_MISMATCH: manifest=%r slice=%d" % (manifest.get("event_count"), len(events)))
     if not events:
         failures.append("EMPTY_LEDGER_SLICE")
         return
-    if events[0].get("previous_event_hash") != manifest.get("chain_start_previous_event_hash"):
+    if "chain_start_previous_event_hash" not in manifest:
+        failures.append("CHAIN_START_MISSING: manifest.json does not say where this slice starts")
+    elif events[0].get("previous_event_hash") != manifest["chain_start_previous_event_hash"]:
         failures.append("CHAIN_START_MISMATCH")
     previous_hash = None
     for index, event in enumerate(events):
         try:
             material = {field: event[field] for field in EVENT_MATERIAL_FIELDS}
+            unbound = sorted(set(event) - EVENT_FIELDS)
+            if unbound:
+                failures.append("UNBOUND_EVENT_FIELD: event %d carries %r, which no hash covers" % (index, unbound))
             if canonical_hash(event["payload"]) != event["payload_hash"]:
                 failures.append("PAYLOAD_HASH_MISMATCH: event %d" % index)
             expected_id = canonical_hash(dict(material, event_id_basis=EVENT_ID_BASIS))
@@ -555,7 +627,7 @@ def verify_receipt(manifest, receipt, events, failures, crypto):
 def load_receipt_keyring(path):
     # The operator's /.well-known/actaseal-keys.json: every key_id, current
     # and historical, revoked flagged rather than omitted.
-    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    document = strict_json_loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(document, dict) or not isinstance(document.get("keys"), list):
         raise ValueError("expected an object with a 'keys' list (actaseal-keys.v1)")
     keyring = {}
@@ -683,7 +755,7 @@ def _load_doc(base, name, missing_code, failures):
         failures.append(missing_code)
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return strict_json_loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
         failures.append("%s: unreadable %s: %s" % (missing_code, name, exc))
         return None
@@ -719,6 +791,29 @@ def _root_from_audit_path(leaf, index, tree_size, path):
     if sn != 0:
         raise ValueError("audit path shorter than the claimed tree requires")
     return node
+
+
+def _entry_position_is_ambiguous(proof):
+    """True when two equal subtrees meet on the audit path: swapping them
+    changes entry_id and not the root, so entry_id is not proven."""
+    try:
+        node = bytes.fromhex(proof["leaf_hash"])
+        fn, sn = _entry_index(proof["entry_id"]), _plain_int(proof["sth_tree_size"], "sth_tree_size") - 1
+        for sibling in (bytes.fromhex(value) for value in proof["audit_path"]):
+            if sibling == node:
+                return True
+            if fn % 2 == 1 or fn == sn:
+                node = _node_hash(sibling, node)
+                while fn % 2 == 0 and fn != 0:
+                    fn >>= 1
+                    sn >>= 1
+            else:
+                node = _node_hash(node, sibling)
+            fn >>= 1
+            sn >>= 1
+    except (KeyError, TypeError, ValueError):
+        return False  # malformed, and reported as such by the inclusion check
+    return False
 
 
 def _largest_pow2_lt(n):
@@ -788,7 +883,7 @@ def _compute_receipt_hash(receipt):
     return hashlib.sha256(canonical_dumps(unsigned).encode("utf-8")).hexdigest()
 
 
-def verify_continuity_checkpoint(base, receipt, failures, crypto):
+def verify_continuity_checkpoint(base, receipt, failures, crypto, sth_key_pin=None):
     """Optional, additive check -- silent no-op
     when checkpoint.json is absent, same posture as --anchors. When a
     continuity-export bundle includes checkpoint.json (a signed
@@ -798,18 +893,44 @@ def verify_continuity_checkpoint(base, receipt, failures, crypto):
     6962 audit-path math); and the inclusion proof's claimed
     root/tree_size actually match the signed checkpoint, not some other
     one. When consistency_proof.json is also present (bridging to an
-    older trusted checkpoint), its own math is checked too."""
+    older trusted checkpoint), its own math is checked too.
+
+    The key in checkpoint.json ships with the packet, so anyone can build
+    their own tree and sign it: only sth_key_pin (--sth-public-key, the
+    log's key obtained out of band) ties the checkpoint to a real log.
+    Returns notes for the VERIFIED output."""
+    notes = []
     checkpoint_path = base / "checkpoint.json"
     if not checkpoint_path.exists():
-        return
+        if sth_key_pin:
+            failures.append(
+                "%s: --sth-public-key was given but this packet has no checkpoint.json to check it against"
+                % CHECKPOINT_MISSING
+            )
+        return notes
     checkpoint = _load_doc(base, "checkpoint.json", "CHECKPOINT_DOC_MISSING", failures)
     if checkpoint is None:
-        return
+        return notes
     sth = checkpoint.get("sth")
     sth_public_key_hex = checkpoint.get("sth_public_key_hex")
-    if not isinstance(sth, dict) or not sth_public_key_hex:
+    if not isinstance(sth, dict) or not isinstance(sth_public_key_hex, str) or not sth_public_key_hex:
         failures.append("CHECKPOINT_DOC_MALFORMED: checkpoint.json is missing sth or sth_public_key_hex")
-        return
+        return notes
+    if sth_key_pin:
+        if sth_key_pin.strip().lower() != sth_public_key_hex.strip().lower():
+            failures.append(
+                "%s: checkpoint.json carries key %s, not the --sth-public-key you supplied (%s)"
+                % (CHECKPOINT_KEY_MISMATCH, sth_public_key_hex, sth_key_pin)
+            )
+            return notes
+        notes.append("continuity checkpoint signature checked against the key you supplied (--sth-public-key)")
+    else:
+        notes.append(
+            "%s: continuity checkpoint signature was checked only against the key checkpoint.json itself "
+            "carries: %s. A checkpoint built and signed by anyone is internally consistent; compare this key "
+            "with the log's published key out of band, or pass --sth-public-key."
+            % (CHECKPOINT_KEY_NOT_PINNED, sth_public_key_hex)
+        )
     if not _verify_sth_signature(sth, sth_public_key_hex, crypto):
         failures.append(
             "%s:checkpoint.json's signed tree head does not verify against its own public key" % STH_SIGNATURE_INVALID
@@ -817,7 +938,7 @@ def verify_continuity_checkpoint(base, receipt, failures, crypto):
 
     proof = _load_doc(base, "inclusion_proof.json", "INCLUSION_PROOF_MISSING", failures)
     if proof is None:
-        return
+        return notes
 
     receipt_hash_value = _compute_receipt_hash(receipt)
     expected_leaf = _leaf_hash(receipt_hash_value.encode("utf-8")).hex()
@@ -829,8 +950,8 @@ def verify_continuity_checkpoint(base, receipt, failures, crypto):
         try:
             computed = _root_from_audit_path(
                 bytes.fromhex(proof["leaf_hash"]),
-                int(proof["entry_id"]),
-                int(proof["sth_tree_size"]),
+                _entry_index(proof["entry_id"]),
+                _plain_int(proof["sth_tree_size"], "sth_tree_size"),
                 [bytes.fromhex(node) for node in proof["audit_path"]],
             )
             if computed.hex() != proof.get("sth_root"):
@@ -853,48 +974,74 @@ def verify_continuity_checkpoint(base, receipt, failures, crypto):
             )
         )
 
+    if proof.get("log_id") != sth.get("log_id"):
+        failures.append(
+            "%s:inclusion_proof names log %r, the signed tree head is from log %r"
+            % (ANCHOR_CHECKPOINT_MISMATCH, proof.get("log_id"), sth.get("log_id"))
+        )
+    if _entry_position_is_ambiguous(proof):
+        notes.append(
+            "%s: the log holds identical entries next to each other, so the proof shows that this receipt "
+            "is in the log but not at which of those positions" % ENTRY_POSITION_AMBIGUOUS
+        )
+
     consistency_path = base / "consistency_proof.json"
     if not consistency_path.exists():
-        return
+        return notes
     cproof = _load_doc(base, "consistency_proof.json", "CONSISTENCY_PROOF_MISSING", failures)
     if cproof is None:
-        return
+        return notes
     m, n = cproof.get("old_tree_size"), cproof.get("new_tree_size")
     try:
-        m, n = int(m), int(n)
+        m, n = _plain_int(m, "old_tree_size"), _plain_int(n, "new_tree_size")
     except (TypeError, ValueError):
         failures.append("%s:consistency_proof has non-integer tree sizes" % ANCHOR_CONSISTENCY_PROOF_INVALID)
-        return
+        return notes
+    # A proof that does not end at the signed head bridges nothing the
+    # packet signs: any self-consistent pair of made-up roots passes the math.
+    if n != sth.get("tree_size") or cproof.get("new_root") != sth.get("root_hash"):
+        failures.append(
+            "%s: consistency_proof ends at (tree_size=%r, root=%r), not at checkpoint.json's signed tree head "
+            "(tree_size=%r, root=%r)"
+            % (CONSISTENCY_PROOF_NOT_AT_SIGNED_HEAD, n, cproof.get("new_root"), sth.get("tree_size"), sth.get("root_hash"))
+        )
+        return notes
+    notes.append(
+        "%s: consistency_proof bridges from old_tree_size=%d, old_root=%s. Nothing in this packet signs that "
+        "old root; compare it with a checkpoint you already trust."
+        % (CONSISTENCY_OLD_ROOT_NOT_CHECKED, m, cproof.get("old_root"))
+    )
     if m < 0 or n < 0 or m > n:
         failures.append("%s:consistency_proof has an invalid tree-size relationship" % ANCHOR_CONSISTENCY_PROOF_INVALID)
-        return
+        return notes
     if m == 0:
         if cproof.get("proof"):
             failures.append(
                 "%s:consistency_proof with old_tree_size=0 must carry no proof nodes"
                 % ANCHOR_CONSISTENCY_PROOF_INVALID
             )
-        return
+        return notes
     if m == n:
         if cproof.get("proof") or cproof.get("old_root") != cproof.get("new_root"):
             failures.append(
                 "%s:consistency_proof for equal tree sizes must have no proof nodes and matching roots"
                 % ANCHOR_CONSISTENCY_PROOF_INVALID
             )
-        return
+        return notes
     if not cproof.get("proof"):
         failures.append("%s:consistency_proof is missing required proof nodes" % ANCHOR_CONSISTENCY_PROOF_INVALID)
-        return
+        return notes
     try:
         nodes = [bytes.fromhex(node) for node in cproof["proof"]]
         old_hash, new_hash = _verify_consistency_nodes(m, n, nodes)
     except (ValueError, TypeError, IndexError, KeyError):
         failures.append("%s:consistency_proof is malformed" % ANCHOR_CONSISTENCY_PROOF_INVALID)
-        return
+        return notes
     if old_hash.hex() != cproof.get("old_root"):
         failures.append("%s:consistency_proof does not reproduce old_root" % ANCHOR_CONSISTENCY_PROOF_INVALID)
     if new_hash.hex() != cproof.get("new_root"):
         failures.append("%s:consistency_proof does not reproduce new_root" % ANCHOR_CONSISTENCY_PROOF_INVALID)
+    return notes
 
 
 def verify_ledger_root_version(base, failures):
@@ -1042,6 +1189,46 @@ def _scope_headline(scope_conformance):
     return "BREACH:%s" % dims
 
 
+def _rederive_scope_breaches(intent_scope, executed_action, event):
+    # draft-xg-payment-dispute-profile-02 s8.2/s9: the verdict MUST be
+    # re-derived from the recorded inputs, never taken from the record.
+    # Returns (breached_dimensions, underivable_reasons).
+    if not isinstance(intent_scope, dict) or not isinstance(executed_action, dict):
+        return [], ["intent_scope or executed_action is not an object"]
+    breaches, underivable = [], []
+    for key in sorted(intent_scope):
+        limit = intent_scope[key]
+        try:
+            if key == "action_types":
+                action_type = executed_action.get("action_type", event.get("action_type"))
+                if not isinstance(limit, list) or action_type is None:
+                    underivable.append(key)
+                elif action_type not in limit:
+                    breaches.append("action_type")
+            elif key == "max_amount":
+                if "amount" not in executed_action:
+                    underivable.append(key)
+                elif decimal.Decimal(str(executed_action["amount"])) > decimal.Decimal(str(limit)):
+                    breaches.append("amount")
+            elif key == "max_amount_minor":
+                amount = executed_action.get("amount_minor")
+                if isinstance(amount, bool) or isinstance(limit, bool) or amount is None:
+                    underivable.append(key)
+                elif int(amount) > int(limit):
+                    breaches.append("amount")
+            elif key == "currency":
+                if executed_action.get("currency") != limit:
+                    breaches.append("currency")
+            elif key == "tenant_id":
+                if event.get("tenant_id") != limit:
+                    breaches.append("tenant_id")
+            else:
+                underivable.append(key)
+        except (decimal.InvalidOperation, TypeError, ValueError):
+            underivable.append(key)
+    return breaches, underivable
+
+
 def verify_scope_conformance(manifest, receipt, events, failures):
     """The headline scope verdict must be present and consistent all the
     way down: manifest headline == receipt scope_conformance == the
@@ -1081,9 +1268,26 @@ def verify_scope_conformance(manifest, receipt, events, failures):
             "ledger_slice.ndjson records a ScopeEvaluated event"
         )
     if result is not None and scope_events:
-        payload = scope_events[-1].get("payload", {})
+        scope_event = scope_events[-1]
+        payload = scope_event.get("payload", {})
         if payload.get("verdict") != result.get("verdict"):
             failures.append("SCOPE_VERDICT_MISMATCH: receipt.json vs ledger_slice.ndjson")
+        derived, underivable = _rederive_scope_breaches(
+            payload.get("intent_scope"), payload.get("executed_action"), scope_event
+        )
+        if underivable:
+            failures.append(
+                "SCOPE_UNDERIVABLE: cannot re-derive the scope verdict from the recorded "
+                "intent_scope/executed_action (%s)" % ", ".join(underivable)
+            )
+        else:
+            recorded_in_scope = result.get("verdict") == "IN_SCOPE"
+            if recorded_in_scope != (not derived):
+                failures.append(
+                    "SCOPE_REDERIVATION_MISMATCH: recorded verdict %r, re-derived from "
+                    "intent_scope vs executed_action: %s"
+                    % (result.get("verdict"), "BREACH:" + ",".join(derived) if derived else "IN_SCOPE")
+                )
         event_dims = [str(dim) for dim in (payload.get("breach_dimensions") or [])]
         receipt_dims = [
             str(breach.get("dimension")) for breach in (result.get("breaches") or [])
@@ -1233,7 +1437,7 @@ def verify_ledger_head_anchor(base, failures, anchors_path):
         if not line:
             continue
         try:
-            entry = json.loads(line)
+            entry = strict_json_loads(line)
         except ValueError:
             continue
         entry_root_version = entry.get("root_version") or LEDGER_ROOT_VERSION_V1
@@ -1302,6 +1506,9 @@ def verify_settlement_anchor(manifest, receipt, failures, crypto, settlement_key
     if not isinstance(anchor, dict):
         failures.append("SETTLEMENT_ANCHOR_INVALID: anchored block has no anchor content")
         return []
+    extra = sorted(set(block) - {"status", "anchor", "anchor_hash", "anchor_signature"})
+    if extra:
+        failures.append("SETTLEMENT_ANCHOR_INVALID: settlement_anchor carries %r, which no hash covers" % extra)
     if block.get("anchor_hash") != canonical_hash(anchor):
         failures.append(
             "SETTLEMENT_ANCHOR_HASH_MISMATCH: anchor_hash does not recompute from "
@@ -1326,6 +1533,9 @@ def verify_settlement_anchor(manifest, receipt, failures, crypto, settlement_key
     if not isinstance(signature, dict) or signature.get("algorithm") != "ed25519":
         failures.append("SETTLEMENT_ANCHOR_SIGNATURE_INVALID: anchor_signature is not an ed25519 signature")
         return []
+    extra = sorted(set(signature) - {"algorithm", "public_key_hex", "signature_hex"})
+    if extra:
+        failures.append("SETTLEMENT_ANCHOR_INVALID: anchor_signature carries %r, which no signature covers" % extra)
     public_key_hex = str(signature.get("public_key_hex") or "")
     try:
         _ed25519_verify(
@@ -1351,6 +1561,85 @@ def verify_settlement_anchor(manifest, receipt, failures, crypto, settlement_key
         "(%s); compare it with the settling party's published key out of band "
         "(--settlement-public-key)." % public_key_hex
     ]
+
+
+MANIFEST_FIELDS = frozenset((
+    "schema_version", "action_id", "receipt_public_key_hex", "event_count", "chain_start_previous_event_hash",
+    "scope_conformance_headline", "settlement_anchor", "verifier_sha256",
+))
+PACKET_FILES = frozenset((
+    "manifest.json", "receipt.json", "ledger_slice.ndjson", "acquisition.json", "custody.json", "authentication.json",
+))
+CHECKPOINT_FILES = {
+    "checkpoint.json": frozenset(("sth", "sth_public_key_hex")),
+    "inclusion_proof.json": frozenset(("log_id", "entry_id", "leaf_hash", "audit_path", "sth_root", "sth_tree_size")),
+    "consistency_proof.json": frozenset(("old_tree_size", "new_tree_size", "old_root", "new_root", "proof")),
+}
+STH_FIELDS = frozenset(("log_id", "tree_size", "root_hash", "timestamp", "algorithm", "signature"))
+MAX_NAMES_LISTED = 20
+
+
+def _named(names):
+    names = sorted(names)
+    more = len(names) - MAX_NAMES_LISTED
+    return ", ".join(repr(name) for name in names[:MAX_NAMES_LISTED]) + (" and %d more" % more if more > 0 else "")
+
+
+def _files_in(base):
+    return {
+        (Path(folder) / name).relative_to(base).as_posix() for folder, _, names in os.walk(base) for name in names
+    }
+
+
+def describe_unchecked_content(base, manifest, receipt):
+    """Everything in the packet that a reader could take as verified and
+    that no check here looked at, named so that it cannot pass in silence.
+    Not failures: a producer may add a field or a file of its own."""
+    notes = []
+    unknown = set(manifest) - MANIFEST_FIELDS
+    if unknown:
+        notes.append(
+            "UNCHECKED_FIELD: manifest.json carries %s. Nothing in this packet signs or checks that; "
+            "do not read it as verified." % _named(unknown)
+        )
+    if "tsa_anchor" in receipt:
+        notes.append(
+            "UNCHECKED_FIELD: receipt.json carries 'tsa_anchor', which is added after signing. The receipt "
+            "signature does not cover it and no timestamp was checked here."
+        )
+    files = _files_in(base)
+    checked = set(PACKET_FILES)
+    if "checkpoint.json" in files:
+        for name, fields in CHECKPOINT_FILES.items():
+            checked.add(name)
+            document = _load_doc(base, name, name, [])
+            if not isinstance(document, dict):
+                continue
+            unknown = set(document) - fields
+            if name == "checkpoint.json" and isinstance(document.get("sth"), dict):
+                unknown |= set("sth." + key for key in set(document["sth"]) - STH_FIELDS)
+            if unknown:
+                notes.append("UNCHECKED_FIELD: %s carries %s, which was not checked." % (name, _named(unknown)))
+    if "verify.py" in files:
+        checked.add("verify.py")
+        try:
+            same = verifier_body_sha256((base / "verify.py").read_bytes()) == verifier_body_sha256(
+                Path(__file__).resolve().read_bytes()
+            )
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            notes.append(
+                "PACKET_VERIFIER_DIFFERS: the verify.py inside this packet is not the verifier you are running "
+                "(another release, or an edited copy). Do not rely on its output."
+            )
+    unchecked = files - checked
+    if unchecked:
+        notes.append(
+            "UNCHECKED_FILE: this packet also holds %s. Nothing here checked it; do not read it as verified."
+            % _named(unchecked)
+        )
+    return notes
 
 
 def verify_rfc3161_token(token_der_hex, hash_hex, ca_cert_paths):
@@ -1501,6 +1790,10 @@ def verify_scitt_receipt(subject_hash_hex, receipt, sth_public_key_hex, crypto):
     tree_size, root_hash, timestamp, key_id, algorithm, signature) sub-
     dicts.
 
+    Shows that the entry is in the log. When the log holds the same entry
+    twice, a proof cannot always say which of the two is meant
+    (_entry_position_is_ambiguous).
+
     Returns (ok, failures)."""
     failures = []
     proof = receipt.get("inclusion_proof") or {}
@@ -1517,7 +1810,9 @@ def verify_scitt_receipt(subject_hash_hex, receipt, sth_public_key_hex, crypto):
     else:
         try:
             computed = _root_from_audit_path(
-                bytes.fromhex(proof["leaf_hash"]), int(proof["entry_id"]), int(proof["sth_tree_size"]),
+                bytes.fromhex(proof["leaf_hash"]),
+                _entry_index(proof["entry_id"]),
+                _plain_int(proof["sth_tree_size"], "sth_tree_size"),
                 [bytes.fromhex(node) for node in proof["audit_path"]],
             )
             if computed.hex() != proof.get("sth_root"):
@@ -1535,6 +1830,11 @@ def verify_scitt_receipt(subject_hash_hex, receipt, sth_public_key_hex, crypto):
                 ANCHOR_CHECKPOINT_MISMATCH, proof.get("sth_root"), proof.get("sth_tree_size"),
                 sth.get("root_hash"), sth.get("tree_size"),
             )
+        )
+    if proof.get("log_id") != sth.get("log_id"):
+        failures.append(
+            "%s:inclusion_proof names log %r, the signed tree head is from log %r"
+            % (ANCHOR_CHECKPOINT_MISMATCH, proof.get("log_id"), sth.get("log_id"))
         )
     return (not failures), failures
 
@@ -1568,7 +1868,7 @@ def detect_archive_export(base):
     existing dispute-packet path (and its own, already-correct,
     UNREADABLE_PACKET/schema-mismatch handling) exactly as before."""
     try:
-        manifest = json.loads((Path(base) / "manifest.json").read_text(encoding="utf-8"))
+        manifest = strict_json_loads((Path(base) / "manifest.json").read_text(encoding="utf-8"))
     except Exception:
         return False
     return isinstance(manifest, dict) and manifest.get("schema_version") == ARCHIVE_EXPORT_SCHEMA_VERSION
@@ -1580,17 +1880,10 @@ def load_archive_export(base):
     archive_attestation.json, ledger_slice.ndjson) -- extract the zip
     first (this function does not open zips itself, matching
     load_packet's own directory-only contract above)."""
-    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
-    workpaper_index = json.loads((base / "workpaper_index.json").read_text(encoding="utf-8"))
-    attestation = json.loads((base / "archive_attestation.json").read_text(encoding="utf-8"))
-    events = []
-    for line in (base / "ledger_slice.ndjson").read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            event = json.loads(line)
-            if not isinstance(event, dict):
-                raise ValueError("each ledger_slice.ndjson line must be a JSON object, got %s" % type(event).__name__)
-            events.append(event)
-    return manifest, workpaper_index, attestation, events
+    manifest = strict_json_loads((base / "manifest.json").read_text(encoding="utf-8"))
+    workpaper_index = strict_json_loads((base / "workpaper_index.json").read_text(encoding="utf-8"))
+    attestation = strict_json_loads((base / "archive_attestation.json").read_text(encoding="utf-8"))
+    return manifest, workpaper_index, attestation, _load_ledger_slice(base)
 
 
 def verify_archive_export_ledger_slice(manifest, events, failures):
@@ -1603,19 +1896,25 @@ def verify_archive_export_ledger_slice(manifest, events, failures):
     workpaper) and a different schema_version."""
     if manifest.get("schema_version") != ARCHIVE_EXPORT_SCHEMA_VERSION:
         failures.append(ARCHIVE_EXPORT_MANIFEST_SCHEMA_MISMATCH)
-    if manifest.get("event_count") != len(events):
+    if type(manifest.get("event_count")) is not int or manifest["event_count"] != len(events):
         failures.append(
             "%s: manifest=%r slice=%d" % (ARCHIVE_EXPORT_EVENT_COUNT_MISMATCH, manifest.get("event_count"), len(events))
         )
     if not events:
         failures.append(ARCHIVE_EXPORT_EMPTY_LEDGER_SLICE)
         return
-    if events[0].get("previous_event_hash") != manifest.get("chain_start_previous_event_hash"):
+    if (
+        "chain_start_previous_event_hash" not in manifest
+        or events[0].get("previous_event_hash") != manifest["chain_start_previous_event_hash"]
+    ):
         failures.append(ARCHIVE_EXPORT_CHAIN_START_MISMATCH)
     previous_hash = None
     for index, event in enumerate(events):
         try:
             material = {field: event[field] for field in EVENT_MATERIAL_FIELDS}
+            unbound = sorted(set(event) - EVENT_FIELDS)
+            if unbound:
+                failures.append("UNBOUND_EVENT_FIELD: event %d carries %r, which no hash covers" % (index, unbound))
             if canonical_hash(event["payload"]) != event["payload_hash"]:
                 failures.append("PAYLOAD_HASH_MISMATCH: event %d" % index)
             expected_id = canonical_hash(dict(material, event_id_basis=EVENT_ID_BASIS))
@@ -1717,7 +2016,82 @@ def verify_archive_export(base, *, tsa_ca_cert_paths=None, sth_public_key_hex=No
     return (not failures), failures
 
 
+ARCHIVE_EXPORT_FILES = frozenset((
+    "manifest.json", "workpaper_index.json", "archive_attestation.json", "ledger_slice.ndjson",
+))
+
+
+def describe_events_after_receipt(events, receipt, checkpoint_hash):
+    """The receipt's signature covers its ledger_entry_hash, and through the
+    chain every event up to that one. Later events link back to it, but
+    anyone can write such a link; only a checkpoint at or after them, from
+    outside the packet, covers them."""
+    hashes = [event["event_hash"] for event in events]
+    covered = hashes.index(receipt["ledger_entry_hash"])
+    if checkpoint_hash is not None:
+        covered = max(covered, hashes.index(checkpoint_hash))
+    later = events[covered + 1:]
+    if not later:
+        return []
+    return [
+        "EVENTS_AFTER_RECEIPT_UNSIGNED: events %d to %d of %d (%s) come after the last event that %s covers. "
+        "Such events can be added, changed or removed and the packet still verifies. To cover them, pass "
+        "--checkpoint with the hash of the last event, obtained out of band."
+        % (
+            covered + 2, len(events), len(events), _named(set(str(event["event_type"]) for event in later)),
+            "the receipt signature" if checkpoint_hash is None else "the receipt or your checkpoint",
+        )
+    ]
+
+
+def describe_unchecked_archive_content(base):
+    _, workpaper_index, _, _ = load_archive_export(base)
+    workpapers = workpaper_index.get("workpapers") or []
+    without_hash = sum(1 for workpaper in workpapers if not workpaper.get("content_hash"))
+    notes = [
+        "NOT_COVERED_BY_HASH: of workpaper_index.json only each content_hash is checked. Titles, names, dates "
+        "and any other field there, and manifest.json, can be edited and the export still verifies.",
+        "NOT_COVERED_BY_SIGNATURE: the ledger slice is a consistent hash chain, but nothing in this export "
+        "signs it or ties it to the attestation, so a chain rebuilt from other events also verifies.",
+    ]
+    if without_hash:
+        notes.append(
+            "WORKPAPER_WITHOUT_HASH: %d of %d workpaper entries carry no content_hash and were not checked"
+            % (without_hash, len(workpapers))
+        )
+    unchecked = _files_in(base) - ARCHIVE_EXPORT_FILES
+    if unchecked:
+        notes.append(
+            "UNCHECKED_FILE: this export also holds %s. Nothing here checked it; do not read it as verified."
+            % _named(unchecked)
+        )
+    return notes
+
+
+def _say(line):
+    """Print one line. Values from the input are shown inside it, and must
+    not be able to start a line of their own or steer a terminal."""
+    text = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in line)
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"  # a Windows console may not have every letter
+    print(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def main(argv):
+    extracted = []
+    try:
+        return _run(argv, extracted)
+    except (AttributeError, IndexError, KeyError, RecursionError, TypeError, ValueError) as exc:
+        # A value of an unexpected type somewhere a check did not foresee.
+        # No verdict is printed before every check has run.
+        _say("VERIFICATION FAILED")
+        _say("  MALFORMED_PACKET: %s: %s" % (type(exc).__name__, exc))
+        return 1
+    finally:
+        for directory in extracted:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+def _run(argv, extracted):
     if any(a in ("-h", "--help") for a in argv[1:]):
         print((globals().get("__doc__") or "").strip())
         return 0
@@ -1728,7 +2102,7 @@ def main(argv):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         from cryptography.hazmat.primitives.serialization import load_der_public_key
     except ImportError:
-        print("UNABLE_TO_RUN: the 'cryptography' package is required (pip install cryptography)")
+        _say("UNABLE_TO_RUN: the 'cryptography' package is required (pip install cryptography)")
         return 2
     crypto = {
         "ed25519_public_key_cls": Ed25519PublicKey,
@@ -1756,40 +2130,40 @@ def main(argv):
         arg = args.pop(0)
         if arg == "--anchors":
             if not args:
-                print("UNABLE_TO_RUN: --anchors requires a path argument")
+                _say("UNABLE_TO_RUN: --anchors requires a path argument")
                 return 2
             anchors_path = args.pop(0)
         elif arg == "--archive-export":
             archive_export_mode = True
         elif arg == "--tsa-ca-cert":
             if not args:
-                print("UNABLE_TO_RUN: --tsa-ca-cert requires a path argument")
+                _say("UNABLE_TO_RUN: --tsa-ca-cert requires a path argument")
                 return 2
             tsa_ca_cert_paths.append(args.pop(0))
         elif arg == "--sth-public-key":
             if not args:
-                print("UNABLE_TO_RUN: --sth-public-key requires a hex-encoded public key argument")
+                _say("UNABLE_TO_RUN: --sth-public-key requires a hex-encoded public key argument")
                 return 2
             sth_public_key_hex = args.pop(0)
         elif arg == "--settlement-public-key":
             if not args:
-                print("UNABLE_TO_RUN: --settlement-public-key requires a hex-encoded public key argument")
+                _say("UNABLE_TO_RUN: --settlement-public-key requires a hex-encoded public key argument")
                 return 2
             settlement_key_pin = args.pop(0)
         elif arg == "--receipt-public-key":
             if not args:
-                print("UNABLE_TO_RUN: --receipt-public-key requires a hex-encoded public key argument")
+                _say("UNABLE_TO_RUN: --receipt-public-key requires a hex-encoded public key argument")
                 return 2
             receipt_public_key_pin = args.pop(0)
         elif arg == "--receipt-keyring":
             if not args:
-                print("UNABLE_TO_RUN: --receipt-keyring requires a path argument")
+                _say("UNABLE_TO_RUN: --receipt-keyring requires a path argument")
                 return 2
             receipt_keyring_path = args.pop(0)
         elif arg == "--checkpoint":
             value = args.pop(0).strip().lower() if args else ""
             if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
-                print("UNABLE_TO_RUN: --checkpoint requires a 64-character hex ledger event hash")
+                _say("UNABLE_TO_RUN: --checkpoint requires a 64-character hex ledger event hash")
                 return 2
             checkpoint_hash = value
         else:
@@ -1798,28 +2172,28 @@ def main(argv):
     receipt_keyring = None
     if receipt_keyring_path is not None:
         if receipt_public_key_pin:
-            print("UNABLE_TO_RUN: pass either --receipt-keyring or --receipt-public-key, not both")
+            _say("UNABLE_TO_RUN: pass either --receipt-keyring or --receipt-public-key, not both")
             return 2
         try:
             receipt_keyring = load_receipt_keyring(receipt_keyring_path)
         except (OSError, ValueError) as exc:
-            print("UNABLE_TO_RUN: unreadable --receipt-keyring %s: %s" % (receipt_keyring_path, exc))
+            _say("UNABLE_TO_RUN: unreadable --receipt-keyring %s: %s" % (receipt_keyring_path, exc))
             return 2
 
     if positional:
         try:
-            base = resolve_packet_base(positional[0])
+            base = resolve_packet_base(positional[0], extracted)
         except UnsafeZipError as exc:
-            print("VERIFICATION FAILED")
-            print("  %s: %s" % (exc.code, exc))
+            _say("VERIFICATION FAILED")
+            _say("  %s: %s" % (exc.code, exc))
             return 1
         except ValueError as exc:
             # Same "VERIFICATION FAILED" + exit 1 shape as an unreadable
             # packet below (a bad path IS an unreadable packet) -- never
             # exit 2, which this file reserves for a missing 'cryptography'
             # dependency, an environment problem unrelated to the packet.
-            print("VERIFICATION FAILED")
-            print("  UNREADABLE_PACKET: %s" % exc)
+            _say("VERIFICATION FAILED")
+            _say("  UNREADABLE_PACKET: %s" % exc)
             return 1
     else:
         base = Path(__file__).resolve().parent
@@ -1831,7 +2205,7 @@ def main(argv):
         archive_export_mode = True
 
     if archive_export_mode and checkpoint_hash is not None:
-        print("UNABLE_TO_RUN: --checkpoint applies to a dispute evidence packet, not an archive export")
+        _say("UNABLE_TO_RUN: --checkpoint applies to a dispute evidence packet, not an archive export")
         return 2
 
     if archive_export_mode:
@@ -1843,11 +2217,12 @@ def main(argv):
             base, tsa_ca_cert_paths=tsa_ca_cert_paths or None, sth_public_key_hex=sth_public_key_hex, crypto=crypto,
         )
         if not ok:
-            print("VERIFICATION FAILED")
+            _say("VERIFICATION FAILED")
             for failure in export_failures:
-                print("  " + failure)
+                _say("  " + failure)
             return 1
-        print("VERIFIED (archive export): ledger chain intact, workpaper set matches attestation")
+        archive_notes = describe_unchecked_archive_content(base)
+        _say("VERIFIED (archive export): ledger chain intact, workpaper set matches attestation")
         # Named either way -- a check this mode CAN run but didn't (no
         # trust root supplied) must say so by name, not just omit the
         # positive line. Silence here reads as "nothing more to check,"
@@ -1858,24 +2233,26 @@ def main(argv):
         # obtaining the real trust root out of band -- never something
         # this tool can silently paper over.
         if tsa_ca_cert_paths:
-            print("  RFC 3161 timestamp verified against the supplied CA bundle")
+            _say("  RFC 3161 timestamp verified against the supplied CA bundle")
         else:
-            print("  RFC 3161 timestamp NOT verified -- no --tsa-ca-cert given (get the TSA's CA cert out of band)")
+            _say("  RFC 3161 timestamp NOT verified -- no --tsa-ca-cert given (get the TSA's CA cert out of band)")
         if sth_public_key_hex:
-            print("  SCITT transparency receipt verified against the supplied public key")
+            _say("  SCITT transparency receipt verified against the supplied public key")
         else:
-            print(
+            _say(
                 "  SCITT transparency receipt NOT verified -- no --sth-public-key given "
                 "(get the deployment's public key out of band, e.g. its /.well-known/actaseal-keys.json "
                 "while it is live -- never trust a copy embedded in this pack itself)"
             )
+        for note in archive_notes:
+            _say("  " + note)
         return 0
     failures = []
     try:
         manifest, receipt, events = load_packet(base)
     except Exception as exc:
-        print("VERIFICATION FAILED")
-        print("  UNREADABLE_PACKET: %s" % exc)
+        _say("VERIFICATION FAILED")
+        _say("  UNREADABLE_PACKET: %s" % exc)
         return 1
 
     verify_offline_verifier_digest(manifest, failures)
@@ -1912,7 +2289,7 @@ def main(argv):
         elif key_failures:
             keyless = True
         failures.extend(checkpoint_failures)
-    verify_continuity_checkpoint(base, receipt, failures, crypto)
+    checkpoint_notes = verify_continuity_checkpoint(base, receipt, failures, crypto, sth_public_key_hex)
     verify_authentication_docs(receipt, events, base, failures)
     verify_scope_conformance(manifest, receipt, events, failures)
     verify_approver_snapshot(manifest, receipt, events, failures)
@@ -1920,46 +2297,49 @@ def main(argv):
     verify_ledger_head_anchor(base, failures, anchors_path)
     notes = verify_settlement_anchor(manifest, receipt, failures, crypto, settlement_key_pin)
     notes.append(SETTLEMENT_SIGNED_DOCS_NOTE)
+    notes = checkpoint_notes + notes + describe_unchecked_content(base, manifest, receipt)
+    if not failures:
+        notes = describe_events_after_receipt(events, receipt, checkpoint_hash) + notes
 
     if failures:
-        print("VERIFICATION FAILED")
+        _say("VERIFICATION FAILED")
         for failure in failures:
-            print("  " + failure)
+            _say("  " + failure)
         return 1
     if keyless:
-        print("VERIFIED (chain only): %d ledger events, chain intact, receipt recorded under the checkpoint" % len(events))
-        print("  action_id: %s" % manifest.get("action_id"))
-        print("  decision: %s (%s)" % (receipt.get("decision"), receipt.get("reason_code")))
-        print(
+        _say("VERIFIED (chain only): %d ledger events, chain intact, receipt recorded under the checkpoint" % len(events))
+        _say("  action_id: %s" % manifest.get("action_id"))
+        _say("  decision: %s (%s)" % (receipt.get("decision"), receipt.get("reason_code")))
+        _say(
             "  CHAIN_VERIFIED_KEY_UNKNOWN: the receipt signature was NOT verified (%s). This result rests on "
             "the checkpoint you supplied, %s: it is in this packet's unbroken chain at or after the receipt's "
             "ledger entry, and an event under it records this receipt's hash."
             % ("; ".join(f.split(":", 1)[0] for f in key_failures), checkpoint_hash)
         )
         for note in notes:
-            print("  " + note)
+            _say("  " + note)
         return 0
-    print("VERIFIED: %d ledger events, receipt signature valid, chain intact" % len(events))
-    print("  action_id: %s" % manifest.get("action_id"))
-    print("  decision: %s (%s)" % (receipt.get("decision"), receipt.get("reason_code")))
+    _say("VERIFIED: %d ledger events, receipt signature valid, chain intact" % len(events))
+    _say("  action_id: %s" % manifest.get("action_id"))
+    _say("  decision: %s (%s)" % (receipt.get("decision"), receipt.get("reason_code")))
     if checkpoint_hash is not None:
-        print("  checkpoint %s is in the chain at or after this receipt's ledger entry" % checkpoint_hash)
+        _say("  checkpoint %s is in the chain at or after this receipt's ledger entry" % checkpoint_hash)
     if receipt_key_status is not None:
-        print(
+        _say(
             "  %s: receipt signed under key_id %r, checked against --receipt-keyring"
             % (receipt_key_status, receipt.get("key_id"))
         )
     elif receipt_public_key_pin:
-        print("  receipt key matches --receipt-public-key (checked against the key you supplied)")
+        _say("  receipt key matches --receipt-public-key (checked against the key you supplied)")
     else:
-        print(
+        _say(
             "  receipt key NOT checked against an independent key -- no --receipt-public-key given. "
             "The signature was checked against the key this packet itself declares: %s. "
             "Compare it with the operator's published key out of band; a packet re-signed "
             "end to end with another key is internally consistent." % manifest.get("receipt_public_key_hex")
         )
     for note in notes:
-        print("  " + note)
+        _say("  " + note)
     return 0
 
 

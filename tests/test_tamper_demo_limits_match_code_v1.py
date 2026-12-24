@@ -25,6 +25,8 @@ CHECKED_KEYWORDS = {
     "EVENT_COUNT_MISMATCH": "event count",
     "EMPTY_LEDGER_SLICE": "not empty",
     "CHAIN_START_MISMATCH": "first event",
+    "CHAIN_START_MISSING": "states where the slice starts",
+    "UNBOUND_EVENT_FIELD": "no extra field",
     "PAYLOAD_HASH_MISMATCH": "payload hash",
     "EVENT_ID_MISMATCH": "event id",
     "EVENT_HASH_MISMATCH": "event hash",

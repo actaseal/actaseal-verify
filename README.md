@@ -171,7 +171,8 @@ not independently checked.
 
 It also supports a keyless/hash-linked mode (`--checkpoint <hex>`, for when the
 signing key is rotated or unknown but a trusted ledger checkpoint hash is
-available out of band) and two flags for machine-readable, SCITT-aligned output:
+available out of band; the ledger events must recompute, and one of them, at or
+before the checkpoint, must record this receipt's own hash) and two flags for machine-readable, SCITT-aligned output:
 
 - `--emit-result` additionally prints one line of JSON, schema
   `actaseal-verify-result.v1`, with eight fields, always present:
@@ -275,7 +276,7 @@ network access -- it is standalone by construction (see the assertion in
 The only third-party package it needs is `cryptography`, for Ed25519/ECDSA
 signature checks. That means:
 
-- you can read the whole verifier in one sitting (~2,000 lines, no
+- you can read the whole verifier in one sitting (~2,300 lines, no
   framework, no magic) and know exactly what it checks;
 - you never run vendor code against your own systems to check evidence
   someone handed you -- it only reads files from the packet directory;
@@ -295,7 +296,8 @@ Passing does not mean "ActaSeal says this is fine." It means every one of
 these independently re-derives from data already inside the packet:
 
 1. **Ledger chain integrity** -- each event's `payload_hash`, `event_id`,
-   and `event_hash` recompute from that event's own fields; the slice is
+   and `event_hash` recompute from that event's own fields; an event with
+   a field those hashes miss fails (`UNBOUND_EVENT_FIELD`); the slice is
    an unbroken hash chain from the manifest's declared starting point.
 2. **Receipt signature** -- the receipt's Ed25519/ECDSA signature verifies
    against `manifest.json`'s embedded public key, over the canonical JSON
@@ -338,6 +340,15 @@ these independently re-derives from data already inside the packet:
    settlement anchor, its `anchor_hash` recomputes from the anchor
    content; an unanchored packet says so explicitly (never silent).
 
+Every file must be strict JSON: a name repeated inside one object fails
+(`DUPLICATE_JSON_KEY`), because two readers could take different values
+from it. Anything else in the packet that no check looked at is named in
+the output -- a manifest field the verifier does not know
+(`UNCHECKED_FIELD`), an extra file (`UNCHECKED_FILE`), or a bundled
+`verify.py` that is not the one you are running
+(`PACKET_VERIFIER_DIFFERS`). Those do not fail the packet; they are not
+part of what was verified.
+
 See [`SPEC.md`](SPEC.md) for the full packet format.
 
 ## What this does *not* verify
@@ -347,6 +358,13 @@ See [`SPEC.md`](SPEC.md) for the full packet format.
 - That `receipt_public_key_hex` belongs to the operator you think it
   does, unless you pass `--receipt-public-key` with a key you got out of
   band (e.g. one the operator has published elsewhere).
+- Ledger events after the receipt's own entry, unless you pass
+  `--checkpoint` with the hash of a later event. The receipt's signature
+  covers the chain up to its entry; the output names the events after it
+  (`EVENTS_AFTER_RECEIPT_UNSIGNED`).
+- Fields and files the output lists as unchecked, and the fields of
+  `acquisition.json`, `custody.json` and `authentication.json` that are
+  not cross-checked against the receipt and the ledger. Nothing signs them.
 - Anything about a deployment you haven't been handed a packet from.
 
 ## Independent reproductions

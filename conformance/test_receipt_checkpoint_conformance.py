@@ -23,10 +23,9 @@ def _vector_dirs() -> list[Path]:
     return sorted(d for d in VECTORS_DIR.iterdir() if d.is_dir() and (d / "input.json").exists())
 
 
-def _run_verify_receipt(input_path: Path) -> subprocess.CompletedProcess:
+def _run_verify_receipt(input_path: Path, checkpoint: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(VERIFY_RECEIPT_PY), str(input_path), "--checkpoint",
-         json.loads(input_path.read_text(encoding="utf-8"))["receipt"]["ledger_entry_hash"]],
+        [sys.executable, str(VERIFY_RECEIPT_PY), str(input_path), "--checkpoint", checkpoint],
         capture_output=True,
         text=True,
     )
@@ -35,7 +34,7 @@ def _run_verify_receipt(input_path: Path) -> subprocess.CompletedProcess:
 @pytest.mark.parametrize("vector_dir", _vector_dirs(), ids=lambda d: d.name)
 def test_receipt_checkpoint_vector_matches_expected_verdict(vector_dir):
     expected = json.loads((vector_dir / "expected.json").read_text(encoding="utf-8"))
-    result = _run_verify_receipt(vector_dir / "input.json")
+    result = _run_verify_receipt(vector_dir / "input.json", expected["checkpoint"])
 
     assert result.returncode == expected["exit_code"], (
         f"{vector_dir.name}: expected exit {expected['exit_code']}, got {result.returncode}\n"
@@ -50,8 +49,8 @@ def test_receipt_checkpoint_vector_matches_expected_verdict(vector_dir):
         assert substring in result.stdout, f"{vector_dir.name}: expected {substring!r} in {result.stdout}"
 
 
-def test_all_three_vectors_produce_pairwise_distinct_modes():
-    """Hard requirement, vector-level: the three receipt_checkpoint
+def test_the_three_modes_stay_pairwise_distinct():
+    """Hard requirement, vector-level: the receipt_checkpoint
     vectors' modes (SIGNATURE_VERIFIED, CHAIN_VERIFIED_KEY_UNKNOWN, FAIL)
     must be pairwise distinct -- this is a static check on the committed
     expected.json files, independent of the subprocess runs above."""

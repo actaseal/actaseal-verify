@@ -34,18 +34,24 @@ payload / payload_hash). When present, this script additionally checks
 the slice is an unbroken hash chain and that the receipt's
 ledger_entry_hash names an event_hash present in the slice. When absent,
 this check is skipped entirely -- a bare receipt with no chain data still
-gets a full PASS on signature alone.
+gets a full PASS on signature alone. Every event's payload_hash, event_id
+and event_hash are recomputed from its own content.
 
 Keyless / hash-linked verification mode. `--checkpoint <hex>`
 supplies a trusted checkpoint hash OUT OF BAND (a CLI flag, never read
 from the document itself -- a checkpoint embedded in the same JSON a
 tamperer controls would prove nothing). When given, a receipt can PASS
 purely on hash-linkage even with an unknown or rotated signing key: if
-`ledger_slice` is present, forms an unbroken chain, contains the
-receipt's `ledger_entry_hash`, AND the supplied checkpoint hash names
-an `event_hash` actually present in that chain, the receipt PASSes with
-verdict mode CHAIN_VERIFIED_KEY_UNKNOWN -- distinct from, and never
-conflated with, a genuine signature check. `receipt_public_key_hex`
+`ledger_slice` is present, forms an unbroken chain whose hashes
+recompute from its events, contains the receipt's `ledger_entry_hash`,
+the supplied checkpoint hash names an event at or after that entry, AND
+an event between the two records this receipt's own hash, the verdict
+mode is CHAIN_VERIFIED_KEY_UNKNOWN, a pass that is distinct from, and
+never conflated with, a genuine signature check. This is the same
+rule as verify.py's --checkpoint. A key or keyring the caller supplies
+and that refuses the receipt is never overridden by a checkpoint, and a
+checkpoint that does not hold fails the receipt even when its signature
+verifies. `receipt_public_key_hex`
 becomes optional in the input document when `--checkpoint` is supplied
 (a caller in keyless mode may not have a key at all); if it is present
 anyway and the signature independently verifies, the stronger verdict
@@ -165,6 +171,24 @@ EVENT_MATERIAL_FIELDS = (
     "payload_hash",
     "previous_event_hash",
 )
+EVENT_FIELDS = frozenset(EVENT_MATERIAL_FIELDS) | {"event_id", "event_hash"}
+
+
+def _no_duplicate_names(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("DUPLICATE_JSON_KEY: %r appears twice in the same object" % name)
+        result[name] = value
+    return result
+
+
+def _no_constants(name):
+    raise ValueError("NON_STANDARD_JSON_VALUE: %s is not JSON" % name)
+
+
+def strict_json_loads(text):
+    return json.loads(text, object_pairs_hook=_no_duplicate_names, parse_constant=_no_constants)
 
 
 def canonical_dumps(value):
@@ -304,7 +328,7 @@ def load_receipt_keyring(path):
     # and historical, revoked flagged rather than omitted.
     from pathlib import Path
 
-    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    document = strict_json_loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(document, dict) or not isinstance(document.get("keys"), list):
         raise ValueError("expected an object with a 'keys' list (actaseal-keys.v1)")
     keyring = {}
@@ -345,30 +369,45 @@ def classify_receipt_key(receipt, keyring, signature_ok, failures):
 
 
 def _chain_hashes(ledger_slice, failures):
-    """Shared chain-linkage walk used by both verify_chain (legacy,
-    non-checkpoint path) and verify_checkpoint_chain (T5). Returns the
-    set of event_hash values in the slice, or None if the slice itself
-    is malformed (failures already populated in that case)."""
-    if not ledger_slice:
+    """Shared chain walk used by both verify_chain (no --checkpoint) and
+    verify_checkpoint_chain. Every event's payload_hash, event_id and
+    event_hash are recomputed from its own content, exactly as verify.py
+    does: links between hashes nobody recomputed prove nothing. Returns
+    the event_hash values in order, or None if the slice is malformed
+    (failures already populated in that case)."""
+    if not isinstance(ledger_slice, list) or not ledger_slice:
         failures.append("EMPTY_LEDGER_SLICE")
         return None
     previous_hash = None
     for index, event in enumerate(ledger_slice):
         try:
-            if index > 0 and event.get("previous_event_hash") != previous_hash:
+            if index > 0 and event["previous_event_hash"] != previous_hash:
                 failures.append("CHAIN_BROKEN: event %d" % index)
-            previous_hash = event.get("event_hash")
-        except (AttributeError, TypeError) as exc:
+            previous_hash = event["event_hash"]
+            material = {field: event[field] for field in EVENT_MATERIAL_FIELDS}
+            unbound = sorted(set(event) - EVENT_FIELDS)
+            if unbound:
+                failures.append("UNBOUND_EVENT_FIELD: event %d carries %r, which no hash covers" % (index, unbound))
+            if canonical_hash(event["payload"]) != event["payload_hash"]:
+                failures.append("PAYLOAD_HASH_MISMATCH: event %d" % index)
+            if canonical_hash(dict(material, event_id_basis=EVENT_ID_BASIS)) != event["event_id"]:
+                failures.append("EVENT_ID_MISMATCH: event %d" % index)
+            if canonical_hash(dict(material, event_id=event["event_id"])) != event["event_hash"]:
+                failures.append("EVENT_HASH_MISMATCH: event %d" % index)
+        except KeyError as exc:
+            failures.append("MALFORMED_LEDGER_EVENT: event %d has no %s" % (index, exc))
+            return None
+        except (AttributeError, TypeError, ValueError) as exc:
             failures.append("MALFORMED_LEDGER_EVENT: event %d: %s" % (index, exc))
             return None
-    return set(event.get("event_hash") for event in ledger_slice)
+    return [event["event_hash"] for event in ledger_slice]
 
 
 def verify_chain(receipt, ledger_slice, failures):
     """Optional check: only runs when ledger_slice is present. Verifies
-    the slice is an unbroken hash chain (each event's previous_event_hash
-    matches the prior event's event_hash) and that the receipt's
-    ledger_entry_hash names an event_hash present in the slice."""
+    the slice is an unbroken hash chain whose hashes recompute from its
+    content, and that the receipt's ledger_entry_hash names an event_hash
+    present in the slice."""
     slice_hashes = _chain_hashes(ledger_slice, failures)
     if slice_hashes is None:
         return
@@ -376,21 +415,49 @@ def verify_chain(receipt, ledger_slice, failures):
         failures.append("RECEIPT_LEDGER_ENTRY_NOT_IN_SLICE")
 
 
-def verify_checkpoint_chain(receipt, ledger_slice, checkpoint_hash, failures):
-    """Keyless/hash-linked verification. Like verify_chain, but also
-    requires the out-of-band-supplied `checkpoint_hash` to name an
-    event_hash actually present in the (unbroken) slice -- the trusted
-    anchor that lets this PASS stand in for a signature check. Appends
-    to `failures` (never raises) so callers can combine this with a
-    parallel signature-check attempt and report every reason a keyless
-    PASS was not reached."""
+def _receipt_hash(receipt):
+    return canonical_hash({k: v for k, v in receipt.items() if k not in ("signature", "tsa_anchor")})
+
+
+def verify_checkpoint_chain(receipt, ledger_slice, checkpoint_hash, failures, need_content=True):
+    """Keyless/hash-linked verification, the same rule as verify.py's
+    --checkpoint. Like verify_chain, but also requires the
+    out-of-band-supplied `checkpoint_hash` to name an event at or after
+    the receipt's own ledger entry (a hash chain commits backwards only).
+    With `need_content` (no signature to rely on), an event between the
+    two, for the same action, must also record this receipt's own hash.
+    Without that the chain says where a receipt sits but not what it
+    says, and anyone could write one.
+    Appends to failures (does not raise) on any missing piece; an empty
+    failures list on return means the receipt is chain-verified."""
     slice_hashes = _chain_hashes(ledger_slice, failures)
     if slice_hashes is None:
         return
-    if receipt.get("ledger_entry_hash") not in slice_hashes:
+    entry_hash = receipt.get("ledger_entry_hash")
+    if entry_hash not in slice_hashes:
         failures.append("RECEIPT_LEDGER_ENTRY_NOT_IN_SLICE")
     if checkpoint_hash not in slice_hashes:
         failures.append("CHECKPOINT_NOT_IN_SLICE")
+    if entry_hash not in slice_hashes or checkpoint_hash not in slice_hashes:
+        return
+    entry_index, checkpoint_index = slice_hashes.index(entry_hash), slice_hashes.index(checkpoint_hash)
+    if checkpoint_index < entry_index:
+        failures.append(
+            "CHECKPOINT_BEFORE_RECEIPT_ENTRY: a checkpoint earlier than the receipt's ledger entry does not cover it"
+        )
+        return
+    if not need_content:
+        return
+    own_hash = _receipt_hash(receipt)
+    action_id = ledger_slice[entry_index]["action_id"]
+    for event in ledger_slice[entry_index : checkpoint_index + 1]:
+        payload = event["payload"]
+        if isinstance(payload, dict) and payload.get("receipt_hash") == own_hash and event["action_id"] == action_id:
+            return
+    failures.append(
+        "CHECKPOINT_RECEIPT_NOT_COMMITTED: no event between the receipt's ledger entry and the checkpoint records "
+        "this receipt's hash (%s), so the chain does not commit to what this receipt says" % own_hash
+    )
 
 
 VALIDATION_MATERIAL_MISSING = "VALIDATION_MATERIAL_MISSING"
@@ -498,9 +565,40 @@ def verify_archive_attestation_document(document, failures):
     return True
 
 
+DOCUMENT_FIELDS = frozenset((
+    "receipt", "receipt_public_key_hex", "ledger_slice", "validation_material", "validation_material_required",
+))
+
+
+def describe_unchecked_content(document, receipt, checkpoint_hash=None):
+    notes = []
+    if document.get("ledger_slice"):
+        hashes = [event["event_hash"] for event in document["ledger_slice"]]
+        covered = hashes.index(receipt["ledger_entry_hash"])
+        if checkpoint_hash is not None:
+            covered = max(covered, hashes.index(checkpoint_hash))
+        if covered + 1 < len(hashes):
+            notes.append(
+                "EVENTS_AFTER_RECEIPT_UNSIGNED: events %d to %d of the ledger slice come after the last event that "
+                "the receipt or a checkpoint covers; they can be added, changed or removed and this still passes"
+                % (covered + 2, len(hashes))
+            )
+    unknown = sorted(set(document) - DOCUMENT_FIELDS)
+    if unknown:
+        notes.append("UNCHECKED_FIELD: the document carries %r, which nothing here signs or checks" % unknown)
+    if document.get("validation_material") is not None:
+        notes.append("UNCHECKED_FIELD: validation_material is present; its content was not checked")
+    if "tsa_anchor" in receipt:
+        notes.append(
+            "UNCHECKED_FIELD: receipt.tsa_anchor is added after signing. The receipt signature does not cover it "
+            "and no timestamp was checked here"
+        )
+    return notes
+
+
 def load_input(source):
     text = source.read_text(encoding="utf-8") if hasattr(source, "read_text") else source.read()
-    return json.loads(text)
+    return strict_json_loads(text)
 
 
 RESULT_SCHEMA = "actaseal-verify-result.v1"
@@ -618,6 +716,14 @@ def _print_structured_result(emit_result, result):
         print(canonical_dumps(result))
 
 
+def _say(line):
+    """Print one line. Values from the input are shown inside it, and must
+    not be able to start a line of their own or steer a terminal."""
+    text = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in line)
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"  # a Windows console may not have every letter
+    print(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def main(argv):
     if any(a in ("-h", "--help") for a in argv[1:]):
         print((globals().get("__doc__") or "").strip())
@@ -641,7 +747,7 @@ def main(argv):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         from cryptography.hazmat.primitives.serialization import load_der_public_key
     except ImportError:
-        print("UNABLE_TO_RUN: the 'cryptography' package is required (pip install cryptography)")
+        _say("UNABLE_TO_RUN: the 'cryptography' package is required (pip install cryptography)")
         _print_structured_result(emit_result, _build_structured_result(
             trust_material_complete=trust_material_complete, checks=[], exit_code=2,
             failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -661,8 +767,8 @@ def main(argv):
         try:
             checkpoint_hash = args[flag_index + 1]
         except IndexError:
-            print("FAIL")
-            print("  MALFORMED_INPUT: --checkpoint requires a value")
+            _say("FAIL")
+            _say("  MALFORMED_INPUT: --checkpoint requires a value")
             _print_structured_result(emit_result, _build_structured_result(
                 trust_material_complete=trust_material_complete, checks=[], exit_code=2,
                 failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -676,8 +782,8 @@ def main(argv):
         try:
             pinned_public_key_hex = args[flag_index + 1]
         except IndexError:
-            print("FAIL")
-            print("  MALFORMED_INPUT: --receipt-public-key requires a value")
+            _say("FAIL")
+            _say("  MALFORMED_INPUT: --receipt-public-key requires a value")
             _print_structured_result(emit_result, _build_structured_result(
                 trust_material_complete=trust_material_complete, checks=[], exit_code=2,
                 failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -703,8 +809,8 @@ def main(argv):
             except (OSError, ValueError) as exc:
                 problem = "unreadable --receipt-keyring %s: %s" % (keyring_path, exc)
         if problem:
-            print("FAIL")
-            print("  MALFORMED_INPUT: " + problem)
+            _say("FAIL")
+            _say("  MALFORMED_INPUT: " + problem)
             _print_structured_result(emit_result, _build_structured_result(
                 trust_material_complete=trust_material_complete, checks=[], exit_code=2,
                 failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -716,12 +822,12 @@ def main(argv):
         if args:
             from pathlib import Path
 
-            document = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+            document = strict_json_loads(Path(args[0]).read_text(encoding="utf-8"))
         else:
-            document = json.loads(sys.stdin.read())
+            document = strict_json_loads(sys.stdin.read())
     except (OSError, ValueError) as exc:
-        print("FAIL")
-        print("  MALFORMED_INPUT: unreadable or invalid JSON: %s" % exc)
+        _say("FAIL")
+        _say("  MALFORMED_INPUT: unreadable or invalid JSON: %s" % exc)
         _print_structured_result(emit_result, _build_structured_result(
             trust_material_complete=trust_material_complete, checks=[], exit_code=2,
             failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -729,8 +835,8 @@ def main(argv):
         return 2
 
     if not isinstance(document, dict):
-        print("FAIL")
-        print("  MALFORMED_INPUT: top-level JSON must be an object")
+        _say("FAIL")
+        _say("  MALFORMED_INPUT: top-level JSON must be an object")
         _print_structured_result(emit_result, _build_structured_result(
             trust_material_complete=trust_material_complete, checks=[], exit_code=2,
             failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -750,19 +856,19 @@ def main(argv):
         # question simply does not apply to this artifact type).
         attestation_failures = []
         if verify_archive_attestation_document(document, attestation_failures):
-            print("PASS")
-            print("  verdict: ARCHIVE_ATTESTATION_VERIFIED")
-            print("  NOTE: structural check only -- workpaper set matches the attested subject. "
+            _say("PASS")
+            _say("  verdict: ARCHIVE_ATTESTATION_VERIFIED")
+            _say("  NOTE: structural check only -- workpaper set matches the attested subject. "
                   "Anchor cryptography (TSA/STH) not independently re-verified by this script; "
                   "run verify.py --archive-export on the full export for that.")
             _print_structured_result(emit_result, _build_structured_result(
                 trust_material_complete=trust_material_complete, checks=[], exit_code=0,
             ))
             return 0
-        print("FAIL")
-        print("  verdict: ARCHIVE_ATTESTATION_FAILED")
+        _say("FAIL")
+        _say("  verdict: ARCHIVE_ATTESTATION_FAILED")
         for failure in attestation_failures:
-            print("  " + failure)
+            _say("  " + failure)
         _print_structured_result(emit_result, _build_structured_result(
             trust_material_complete=trust_material_complete, checks=[], exit_code=1,
             failed_checks_override=[ARCHIVE_ATTESTATION_CHECK],
@@ -772,8 +878,8 @@ def main(argv):
     receipt = document.get("receipt")
     public_key_hex = document.get("receipt_public_key_hex")
     if not isinstance(receipt, dict):
-        print("FAIL")
-        print("  MALFORMED_INPUT: missing or non-object 'receipt' field")
+        _say("FAIL")
+        _say("  MALFORMED_INPUT: missing or non-object 'receipt' field")
         _print_structured_result(emit_result, _build_structured_result(
             trust_material_complete=trust_material_complete, checks=[], exit_code=2,
             failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -789,8 +895,8 @@ def main(argv):
         have_key = keyring_entry is not None
         public_key_hex = keyring_entry["public_key_hex"] if keyring_entry else None
     if not have_key and checkpoint_hash is None and receipt_keyring is None:
-        print("FAIL")
-        print("  MALFORMED_INPUT: missing 'receipt_public_key_hex' field")
+        _say("FAIL")
+        _say("  MALFORMED_INPUT: missing 'receipt_public_key_hex' field")
         _print_structured_result(emit_result, _build_structured_result(
             trust_material_complete=trust_material_complete, checks=[], exit_code=2,
             failed_checks_override=[MALFORMED_INPUT_CHECK],
@@ -837,7 +943,9 @@ def main(argv):
     checkpoint_failures = []
     checkpoint_attempted = checkpoint_hash is not None
     if checkpoint_attempted:
-        verify_checkpoint_chain(receipt, ledger_slice, checkpoint_hash, checkpoint_failures)
+        verify_checkpoint_chain(
+            receipt, ledger_slice, checkpoint_hash, checkpoint_failures, need_content=not signature_verified
+        )
     checkpoint_verified = checkpoint_attempted and not checkpoint_failures
     # Same frozen-snapshot reasoning as raw_signature_valid above.
     raw_checkpoint_valid = checkpoint_verified
@@ -856,8 +964,15 @@ def main(argv):
     # A signature-only PASS must still respect the legacy (non-checkpoint)
     # chain check, exactly as before T5 existed: a valid signature over a
     # receipt whose supplied ledger_slice is broken is still a FAIL.
-    if signature_verified and legacy_chain_failures:
+    # The same holds for a checkpoint the caller asked for and did not get.
+    if signature_verified and (legacy_chain_failures or checkpoint_failures):
         signature_verified = False
+    # A key the caller supplied and that says no is never overridden by a
+    # checkpoint. A key_id the caller's keyring does not know is not a no.
+    if (pinned_public_key_hex is not None or receipt_keyring is not None) and (
+        signature_failures or any(not f.startswith("RECEIPT_KEY_UNKNOWN") for f in receipt_key_failures)
+    ):
+        checkpoint_verified = False
 
     material_warnings = []
     material_failures = []
@@ -896,24 +1011,24 @@ def main(argv):
 
     def _print_receipt_key_status():
         if receipt_key_status is not None:
-            print("  %s: receipt signed under key_id %r, checked against --receipt-keyring"
+            _say("  %s: receipt signed under key_id %r, checked against --receipt-keyring"
                   % (receipt_key_status, receipt.get("key_id")))
 
     if signature_verified:
         # Strongest available verdict: a real signature check passed.
         # Reported regardless of whether --checkpoint was also supplied.
-        print("PASS")
-        print("  verdict: %s" % receipt.get("decision"))
-        print("  mode: SIGNATURE_VERIFIED")
+        _say("PASS")
+        _say("  verdict: %s" % receipt.get("decision"))
+        _say("  mode: SIGNATURE_VERIFIED")
         if receipt_key_status is not None:
             _print_receipt_key_status()
         elif pinned_public_key_hex is not None:
-            print("  receipt key matches --receipt-public-key (checked against the key you supplied)")
+            _say("  receipt key matches --receipt-public-key (checked against the key you supplied)")
         else:
-            print("  receipt key NOT checked against an independent key (no --receipt-public-key given); "
+            _say("  receipt key NOT checked against an independent key (no --receipt-public-key given); "
                   "the document itself declares %s -- compare it with the operator's published key" % public_key_hex)
-        for warning in material_warnings:
-            print("  WARNING: " + warning)
+        for warning in material_warnings + describe_unchecked_content(document, receipt, checkpoint_hash):
+            _say("  WARNING: " + warning)
         _print_structured_result(emit_result, _result_for(0))
         return 0
 
@@ -923,27 +1038,27 @@ def main(argv):
         # unknown or rotated (have_key may be False, or the signature
         # check above may have failed). Never reported as
         # SIGNATURE_VERIFIED -- these are deliberately distinct verdicts.
-        print("PASS")
-        print("  verdict: %s" % receipt.get("decision"))
-        print("  mode: CHAIN_VERIFIED_KEY_UNKNOWN")
+        _say("PASS")
+        _say("  verdict: %s" % receipt.get("decision"))
+        _say("  mode: CHAIN_VERIFIED_KEY_UNKNOWN")
         _print_receipt_key_status()
-        for warning in material_warnings:
-            print("  WARNING: " + warning)
+        for warning in material_warnings + describe_unchecked_content(document, receipt, checkpoint_hash):
+            _say("  WARNING: " + warning)
         _print_structured_result(emit_result, _result_for(0))
         return 0
 
-    print("FAIL")
-    print("  verdict: %s" % receipt.get("decision"))
+    _say("FAIL")
+    _say("  verdict: %s" % receipt.get("decision"))
     for failure in signature_failures:
-        print("  " + failure)
+        _say("  " + failure)
     for failure in receipt_key_failures:
-        print("  " + failure)
+        _say("  " + failure)
     for failure in checkpoint_failures:
-        print("  " + failure)
+        _say("  " + failure)
     for failure in legacy_chain_failures:
-        print("  " + failure)
+        _say("  " + failure)
     for failure in material_failures:
-        print("  " + failure)
+        _say("  " + failure)
     _print_structured_result(emit_result, _result_for(1))
     return 1
 

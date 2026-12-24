@@ -47,7 +47,8 @@
       "verify_py_failure_codes": [
         "EVENT_HASH_MISMATCH",
         "EVENT_ID_MISMATCH",
-        "PAYLOAD_HASH_MISMATCH"
+        "PAYLOAD_HASH_MISMATCH",
+        "UNBOUND_EVENT_FIELD"
       ],
       "js_function": null,
       "js_failure_codes": [],
@@ -111,26 +112,30 @@
         "ACTION_NOT_IN_SLICE",
         "CHAIN_BROKEN",
         "CHAIN_START_MISMATCH",
+        "CHAIN_START_MISSING",
         "EMPTY_LEDGER_SLICE",
         "EVENT_COUNT_MISMATCH",
         "EVENT_HASH_MISMATCH",
         "EVENT_ID_MISMATCH",
         "MALFORMED_EVENT",
         "MANIFEST_SCHEMA_MISMATCH",
-        "PAYLOAD_HASH_MISMATCH"
+        "PAYLOAD_HASH_MISMATCH",
+        "UNBOUND_EVENT_FIELD"
       ],
       "js_function": "verifyEvents",
       "js_failure_codes": [
         "ACTION_NOT_IN_SLICE",
         "CHAIN_BROKEN",
         "CHAIN_START_MISMATCH",
+        "CHAIN_START_MISSING",
         "EMPTY_LEDGER_SLICE",
         "EVENT_COUNT_MISMATCH",
         "EVENT_HASH_MISMATCH",
         "EVENT_ID_MISMATCH",
         "MALFORMED_EVENT",
         "MANIFEST_SCHEMA_MISMATCH",
-        "PAYLOAD_HASH_MISMATCH"
+        "PAYLOAD_HASH_MISMATCH",
+        "UNBOUND_EVENT_FIELD"
       ],
       "status": "full",
       "code_sets_derived_from": "static source inspection (ast for Python, brace-matched regex for JS)",

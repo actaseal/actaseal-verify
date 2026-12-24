@@ -21,13 +21,15 @@ So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 
 ## Unreleased
 
+- Stricter input checks in every verifier. See "Stricter checks" in
+  [docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
 - Added `conformance/external/sencor_2026-11-23/`: four packets built to
   -02 by Darren Wright (Sencor), kept byte-for-byte as received, with
   pinned file hashes and expected results (`tests/test_sencor_external_vectors_v1.py`).
   The 150 EUR scope pair verifies (honest) and fails with
   `SCOPE_REDERIVATION_MISMATCH` (over limit); the merchant pair fails
   closed with `SCOPE_UNDERIVABLE (merchant)` for both packets until a draft
-  names the scope members. No verifier code changed.
+  names the scope members.
 
 ## 1.1.0
 
@@ -46,7 +48,11 @@ Not yet tagged: the `v1.1.0` tag, GitHub release and PyPI upload are still to do
   chain (`OUTCOME_CHAIN_ORDER`), and a refused record's currency must match the
   approval (`OUTCOME_CURRENCY_MISMATCH`). Vectors add a refused-at-settlement
   case and a declined-before-submission case.
-  `verify.py` is unchanged, so `verifier_sha256` is unchanged.
+- `verify_receipt.py --checkpoint` recomputes the ledger events and requires one
+  of them to record the receipt's own hash. Earlier versions did neither.
+- `verify.py` refuses content no hash covers (`UNBOUND_EVENT_FIELD`,
+  `DUPLICATE_JSON_KEY`, `CHAIN_START_MISSING`) and names content it did not
+  check. Its body changed, so `verifier_sha256` changed.
 
 ## 1.0.3
 

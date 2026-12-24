@@ -24,10 +24,10 @@
 
 <div class="limits-box" id="limits-box">
   <strong>What this page checks:</strong> the manifest's schema version; that the
-  ledger slice is not empty and its event count matches the manifest; that the first
-  event links to the hash the manifest says the slice starts from; for every event,
-  that it is well-formed and that its payload hash, event id, event hash and link to
-  the previous event are right; that the manifest's action appears in the slice; the
+  ledger slice is not empty and its event count matches the manifest; that the
+  manifest states where the slice starts and the first event links to that hash; for
+  every event, that it is well-formed, carries no extra field and that its payload hash, event id, event hash and link to
+  the previous event are right; that no name is repeated inside one JSON object; that the manifest's action appears in the slice; the
   receipt's Ed25519 signature, against the key the packet itself supplies; and that
   the receipt's ledger entry is in the slice and belongs to the same action.
   <br><strong>What it does NOT check:</strong> whether that key is really the
@@ -98,9 +98,9 @@
   async function runVerification() {
     let manifest, receipt, events;
     try {
-      manifest = JSON.parse(manifestInput.value);
-      receipt = JSON.parse(receiptInput.value);
-      events = JSON.parse(eventsInput.value);
+      manifest = ActaSealVerifyMin.parseStrict(manifestInput.value);
+      receipt = ActaSealVerifyMin.parseStrict(receiptInput.value);
+      events = ActaSealVerifyMin.parseStrict(eventsInput.value);
     } catch (exc) {
       statusBadge.className = "badge fail";
       statusBadge.textContent = "INVALID JSON";

@@ -1,0 +1,8 @@
+{
+  "exit_code": 1,
+  "must_include_failure_substrings": [
+    "UNBOUND_EVENT_FIELD"
+  ],
+  "proves": "A ledger event with one extra top-level field. Its hashes still recompute, because they are taken over the named fields only, so the extra field must fail by name.",
+  "verified": false
+}

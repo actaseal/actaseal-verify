@@ -48,6 +48,7 @@ from typing import Any, List, Optional
 SEAL_FORMAT = "actaseal.file-seal.v1"
 SIGNATURE_DOMAIN = b"actaseal.file-seal.v1\x00"
 BODY_FIELDS = ("format", "created_at", "label", "files", "previous_seal_sha256")
+SEAL_FIELDS = frozenset(BODY_FIELDS) | {"seal_sha256", "signature", "tsa_anchor"}
 
 FREETSA_CA_SHA256 = "2151b61137ffa86bf664691ba67e7da0b19f98c758e3d228d5d8ebf27e044438"
 FREETSA_CA_PEM = (
@@ -101,6 +102,23 @@ FREETSA_CA_PEM = (
 
 class MissingDependency(Exception):
     pass
+
+
+def _no_duplicate_names(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("DUPLICATE_JSON_KEY: %r appears twice in the same object" % name)
+        result[name] = value
+    return result
+
+
+def _no_constants(name):
+    raise ValueError("NON_STANDARD_JSON_VALUE: %s is not JSON" % name)
+
+
+def strict_json_loads(text):
+    return json.loads(text, object_pairs_hook=_no_duplicate_names, parse_constant=_no_constants)
 
 
 def seal_hash(seal: dict) -> str:
@@ -225,6 +243,9 @@ def verify_seal(seal: Any, *, base, previous: Optional[dict] = None,
     result.seal_sha256 = digest_hex
     if digest_hex != seal.get("seal_sha256"):
         result.failures.append("SEAL_HASH_MISMATCH")
+    unbound = sorted(set(seal) - SEAL_FIELDS)
+    if unbound:
+        result.failures.append("UNBOUND_SEAL_FIELD: %s" % ", ".join(repr(name) for name in unbound))
 
     # files
     base_abs = os.path.abspath(os.fspath(base))
@@ -301,7 +322,7 @@ def verify_seal(seal: Any, *, base, previous: Optional[dict] = None,
 
 def _read_json(path: str, what: str) -> dict:
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
+        value = strict_json_loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise SystemExit("cannot read %s %s: %s" % (what, path, exc))
     if not isinstance(value, dict):
