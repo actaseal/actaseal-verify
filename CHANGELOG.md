@@ -19,21 +19,9 @@ line up. Nothing here has been renumbered or retagged.
 So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 `1.0.x` is later than every `0.x` tag.
 
-## Unreleased
-
-- Stricter input checks in every verifier. See "Stricter checks" in
-  [docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
-- Added `conformance/external/sencor_2026-11-23/`: four packets built to
-  -02 by Darren Wright (Sencor), kept byte-for-byte as received, with
-  pinned file hashes and expected results (`tests/test_sencor_external_vectors_v1.py`).
-  The 150 EUR scope pair verifies (honest) and fails with
-  `SCOPE_REDERIVATION_MISMATCH` (over limit); the merchant pair fails
-  closed with `SCOPE_UNDERIVABLE (merchant)` for both packets until a draft
-  names the scope members.
-
 ## 1.1.0
 
-Not yet tagged: the `v1.1.0` tag, GitHub release and PyPI upload are still to do. See
+Tagged `v1.1.0` on 2026-12-28. The GitHub release and the PyPI upload follow by hand. See
 [docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
 
 - New `verify_outcome.py`: checks outcome records (`actaseal.outcome-record.v1`),
@@ -53,6 +41,15 @@ Not yet tagged: the `v1.1.0` tag, GitHub release and PyPI upload are still to do
 - `verify.py` refuses content no hash covers (`UNBOUND_EVENT_FIELD`,
   `DUPLICATE_JSON_KEY`, `CHAIN_START_MISSING`) and names content it did not
   check. Its body changed, so `verifier_sha256` changed.
+- Stricter input checks in every verifier. See "Stricter checks" in
+  [docs/release-notes/1.1.0.md](docs/release-notes/1.1.0.md).
+- Added `conformance/external/sencor_2026-11-23/`: four packets built to
+  -02 by Darren Wright (Sencor), kept byte-for-byte as received, with
+  pinned file hashes and expected results (`tests/test_sencor_external_vectors_v1.py`).
+  The 150 EUR scope pair verifies (honest) and fails with
+  `SCOPE_REDERIVATION_MISMATCH` (over limit); the merchant pair fails
+  closed with `SCOPE_UNDERIVABLE (merchant)` for both packets until a draft
+  names the scope members.
 
 ## 1.0.3
 
@@ -94,8 +91,8 @@ Tagged `v1.0.2` on 2026-11-22. See
 | `v0.2.2` | 2026-10-12 | yes | no | 10.5281/zenodo.23309308 |
 | `v1.0.1` | 2026-10-12 | yes | `1.0.1` | 10.5281/zenodo.23309816 |
 | `v1.0.2` | 2026-11-22 | not recorded here | `1.0.2` (as reported by a third-party run against PyPI 1.0.2) | not recorded here |
-| `v1.0.3` | 2026-11-29 | yes | `1.0.3` | not recorded here |
-| `v1.1.0` | not yet tagged | no | not yet | not recorded here |
+| `v1.0.3` | 2026-11-29 | yes | `1.0.3` | 10.5281/zenodo.24655212 |
+| `v1.1.0` | 2026-12-28 | to follow | to follow | not recorded here |
 
 All archived versions: concept DOI 10.5281/zenodo.23309307.
 
