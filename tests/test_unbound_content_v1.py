@@ -289,7 +289,7 @@ def test_seal_refuses_a_field_its_hash_does_not_cover():
     from verify_seal import verify_seal
 
     folder = ROOT / "conformance" / "vectors" / "file_seal_v1"
-    seal = json.loads((folder / "seal_day2.json").read_text())
+    seal = json.loads((folder / "seal_day2.json").read_text(encoding="utf-8"))
     assert verify_seal(seal, base=folder / "files", skip_timestamp=True).ok
     result = verify_seal(dict(seal, approved_by="CFO"), base=folder / "files", skip_timestamp=True)
     assert result.failures == ["UNBOUND_SEAL_FIELD: 'approved_by'"]
