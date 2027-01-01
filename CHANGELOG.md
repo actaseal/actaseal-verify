@@ -19,6 +19,17 @@ line up. Nothing here has been renumbered or retagged.
 So `v0.2.2` and `v1.0.1` are consecutive, made the same day, and
 `1.0.x` is later than every `0.x` tag.
 
+## 1.1.1
+
+Not yet tagged. See
+[docs/release-notes/1.1.1.md](docs/release-notes/1.1.1.md).
+
+- `verify.py` has rules for the members of an intent mandate
+  (`amount_max_minor`, `allowed_merchant_refs`, `allowed_categories`,
+  `allowed_rails`, `not_before`, `not_after`, `max_count`,
+  `extra_constraints`). Versions 1.0.3 and 1.1.0 failed a genuine packet
+  with such a scope as `SCOPE_UNDERIVABLE`. `null` means no limit.
+
 ## 1.1.0
 
 Tagged `v1.1.0` on 2026-12-28. The GitHub release and the PyPI upload follow by hand. See

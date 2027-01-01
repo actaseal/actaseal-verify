@@ -94,6 +94,7 @@ Exit codes: 0 verified, 1 verification failed or packet unreadable,
 2 unable to run (missing 'cryptography'). Both modes use the same three
 codes.
 """
+import datetime
 import decimal
 import hashlib
 import json
@@ -1189,6 +1190,52 @@ def _scope_headline(scope_conformance):
     return "BREACH:%s" % dims
 
 
+# An intent mandate's members. null means the mandate set no limit there.
+# member -> (executed_action member, breach dimension)
+MANDATE_LIMITS = {
+    "amount_max_minor": ("amount_minor", "amount"),
+    "currency": ("currency", "currency"),
+    "allowed_merchant_refs": ("merchant_ref", "merchant_ref"),
+    "allowed_categories": ("category", "category"),
+    "allowed_rails": ("rail", "rail"),
+    "not_before": ("settled_at", "validity_window"),
+    "not_after": ("settled_at", "validity_window"),
+    "max_count": ("sequence_index", "count"),
+}
+
+
+def _whole_number(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("not a whole number: %r" % (value,))
+    return value
+
+
+def _instant(value):
+    # fromisoformat reads a trailing Z only from Python 3.11 on
+    text = str(value)
+    parsed = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    if parsed.utcoffset() is None:
+        raise ValueError("no timezone: %r" % (value,))
+    return parsed
+
+
+def _within_mandate_limit(key, limit, observed):
+    if key == "amount_max_minor":
+        return _whole_number(observed) <= _whole_number(limit)
+    if key == "max_count":
+        # sequence_index counts from 0
+        return _whole_number(observed) < _whole_number(limit)
+    if key == "not_before":
+        return _instant(observed) >= _instant(limit)
+    if key == "not_after":
+        return _instant(observed) <= _instant(limit)
+    if key == "currency":
+        return observed == limit
+    if not isinstance(limit, list):
+        raise ValueError("not a list: %r" % (limit,))
+    return observed in limit
+
+
 def _rederive_scope_breaches(intent_scope, executed_action, event):
     # draft-xg-payment-dispute-profile-02 s8.2/s9: the verdict MUST be
     # re-derived from the recorded inputs, never taken from the record.
@@ -1216,15 +1263,24 @@ def _rederive_scope_breaches(intent_scope, executed_action, event):
                     underivable.append(key)
                 elif int(amount) > int(limit):
                     breaches.append("amount")
-            elif key == "currency":
-                if executed_action.get("currency") != limit:
-                    breaches.append("currency")
+            elif key in MANDATE_LIMITS:
+                member, dimension = MANDATE_LIMITS[key]
+                if limit is None or dimension in breaches:
+                    continue
+                observed = executed_action.get(member) if key == "currency" else executed_action[member]
+                # a limit with nothing observed against it is a breach, as the producer records it
+                if observed is None or not _within_mandate_limit(key, limit, observed):
+                    breaches.append(dimension)
+            elif key == "extra_constraints":
+                for name in sorted(limit or {}):
+                    if executed_action["extra_observed"].get(name) != limit[name]:
+                        breaches.append("constraint:%s" % name)
             elif key == "tenant_id":
                 if event.get("tenant_id") != limit:
                     breaches.append("tenant_id")
             else:
                 underivable.append(key)
-        except (decimal.InvalidOperation, TypeError, ValueError):
+        except (AttributeError, KeyError, decimal.InvalidOperation, TypeError, ValueError):
             underivable.append(key)
     return breaches, underivable
 
